@@ -1,0 +1,37 @@
+{
+  "citizen": {
+    "name": "Feux Algérie",
+    "nameAr": "حرائق الجزائر",
+    "androidPackage": "dz.forets.feux.citoyen",
+    "requiresLogin": false,
+    "color": "#b91c1c"
+  },
+  "forest-agent": {
+    "name": "Feux Algérie – Agents",
+    "nameAr": "حرائق الجزائر – الأعوان",
+    "androidPackage": "dz.forets.feux.agent",
+    "requiresLogin": true,
+    "color": "#163a28"
+  },
+  "lookout": {
+    "name": "Feux Algérie – Vigies",
+    "nameAr": "حرائق الجزائر – المراقبة",
+    "androidPackage": "dz.forets.feux.vigie",
+    "requiresLogin": true,
+    "color": "#b45309"
+  },
+  "drone-operator": {
+    "name": "Feux Algérie – Drones",
+    "nameAr": "حرائق الجزائر – الطائرات المسيرة",
+    "androidPackage": "dz.forets.feux.drone",
+    "requiresLogin": true,
+    "color": "#0e7490"
+  },
+  "management": {
+    "name": "Feux Algérie – Responsables",
+    "nameAr": "حرائق الجزائر – المسؤولون",
+    "androidPackage": "dz.forets.feux.responsable",
+    "requiresLogin": true,
+    "color": "#1e3a8a"
+  }
+}

@@ -1,0 +1,65 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "code_externe": "EX-GJ-001",
+    "date": "2018-08-03",
+    "wilaya": "Blida",
+    "type_foret": "Cèdre de l'Atlas",
+    "cause": "Inconnue",
+    "superficie_ha": 110
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       2.871,
+       36.421
+      ],
+      [
+       2.885,
+       36.423
+      ],
+      [
+       2.889,
+       36.414
+      ],
+      [
+       2.876,
+       36.409
+      ],
+      [
+       2.869,
+       36.414
+      ],
+      [
+       2.871,
+       36.421
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "code_externe": "EX-GJ-002",
+    "date": "2018-07-21",
+    "heure": "16:40",
+    "wilaya": "21",
+    "type_foret": "Chêne-liège",
+    "superficie_ha": 4
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     6.52,
+     36.96
+    ]
+   }
+  }
+ ]
+}

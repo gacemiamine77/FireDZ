@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+<Placemark><name>EX-KML-001</name><ExtendedData><Data name="code_externe"><value>EX-KML-001</value></Data><Data name="date"><value>2017-08-12</value></Data><Data name="type_foret"><value>Pin d'Alep</value></Data><Data name="superficie_ha"><value>60</value></Data></ExtendedData>
+<Polygon><outerBoundaryIs><LinearRing><coordinates>1.640,35.885 1.655,35.887 1.660,35.876 1.645,35.872 1.640,35.885</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>
+</Document></kml>

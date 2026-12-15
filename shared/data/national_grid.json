@@ -1,0 +1,10 @@
+{
+  "_comment": "Grille nationale commune (WGS84) des cartes de danger, susceptibilité et risque. Couvre le Tell et les hautes plaines (zone forestière). Le masque côtier est une APPROXIMATION manuelle (précision ~5 km) à remplacer par les limites officielles dès leur import.",
+  "west": -1.80,
+  "south": 33.90,
+  "step": 0.05,
+  "ncols": 209,
+  "nrows": 67,
+  "east_limit": 8.65,
+  "coast_approx": [[-1.80,35.08],[-1.30,35.30],[-0.90,35.60],[-0.60,35.75],[-0.10,35.80],[0.10,35.95],[0.60,36.25],[1.00,36.50],[1.60,36.56],[2.40,36.62],[2.80,36.70],[3.06,36.77],[3.50,36.78],[3.90,36.90],[4.30,36.92],[4.70,36.90],[5.08,36.76],[5.40,36.66],[5.77,36.83],[6.20,36.95],[6.50,37.05],[6.90,36.92],[7.20,37.08],[7.40,37.08],[7.77,36.92],[8.10,36.92],[8.30,36.95],[8.65,36.94]]
+}

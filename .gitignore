@@ -1,0 +1,22 @@
+node_modules/
+dist/
+.env
+.env.example
+uploads/
+backups/
+*.log
+scientific/.venv/
+scientific/models/*.joblib
+__pycache__/
+
+# Application mobile : secrets de signature et sorties de compilation (NE JAMAIS publier la clé)
+*.jks
+*.keystore
+mobile/signature.properties
+mobile/compilation.json
+mobile/apk/
+mobile/android/
+mobile/.expo/
+frontend/dist/
+backend/dist/
+simulateur-drones/config.json

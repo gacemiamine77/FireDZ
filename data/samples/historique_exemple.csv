@@ -1,0 +1,8 @@
+code_externe;date;heure;wilaya;commune;longitude;latitude;type_foret;cause;superficie_ha;statut;temperature;humidite;vent_kmh;fwi;infrastructures;degats
+EX-2019-001;14/08/2019;13:20;15;Yakouren;4,445;36,742;Chêne-liège et maquis;Inconnue;120;confirmé;38;18;35;42;Piste forestière;Clôtures détruites
+EX-2019-002;2019-07-30;15:05;Béjaïa;Adekar;4,68;36,69;Chêne zéen;Imprudence;35,5;confirmé;34;25;20;28;;
+EX-2019-003;02/09/2019;;06;;;;Maquis;Inconnue;8;présumé;;;;;;
+EX-2019-004;2019-08-22;11:00;23;Seraïdi;7,62;36,90;Chêne-liège;Malveillance présumée;-5;confirmé;;;;;;
+EX-2019-005;2019-08-14;14:00;15;Yakouren;4,446;36,743;Chêne-liège;Inconnue;118;confirmé;;;;;;
+EX-2019-006;2031-07-01;12:00;15;;4,4;36,7;Pin;Inconnue;3;confirmé;;;;;;
+EX-2019-007;2019-07-10;12:30;9;Chréa;36,43;2,88;Cèdre;Foudre;14;confirmé;;;;;;

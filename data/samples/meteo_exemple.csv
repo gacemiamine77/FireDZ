@@ -1,0 +1,5 @@
+station_code;observed_at;temperature_c;humidity_pct;wind_speed_kmh;wind_dir_deg;gust_kmh;precip_mm;pressure_hpa
+DEMO-MOB-01;2026-07-15T12:00:00Z;36,4;18;32;175;48;0;1004,2
+DEMO-MOB-01;2026-07-15T13:00:00Z;38,1;15;35;180;55;0;1003,8
+DEMO-MOB-01;2026-07-15T14:00:00Z;99;14;36;182;57;0;1003,5
+DEMO-MOB-02;2026-07-15T12:00:00Z;33,0;;28;170;41;0;

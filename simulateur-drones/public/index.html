@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Simulateur de drones – plateforme incendies</title>
+<link rel="stylesheet" href="vendor/ol.css">
+<script src="vendor/ol.js"></script>
+<style>
+  :root { --bg:#0f172a; --panel:#111827; --line:#1f2937; --txt:#e5e7eb; --mut:#9ca3af; --acc:#a21caf; --ok:#16a34a; --warn:#d97706; --err:#dc2626; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px system-ui, sans-serif; background:var(--bg); color:var(--txt); display:grid; grid-template-columns: 380px 1fr; height:100vh; overflow:hidden; }
+  aside { background:var(--panel); border-right:1px solid var(--line); overflow-y:auto; padding:12px; }
+  main { display:grid; grid-template-rows: 1fr 300px; min-width:0; }
+  #map { width:100%; height:100%; }
+  h1 { font-size:16px; margin:0 0 4px; } h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--mut); margin:16px 0 6px; }
+  .banner { background:var(--acc); color:#fff; font-weight:700; padding:4px 8px; border-radius:4px; font-size:12px; margin-bottom:8px; }
+  label { display:block; font-size:12px; color:var(--mut); margin:6px 0 2px; }
+  input, select { width:100%; padding:6px 8px; border-radius:4px; border:1px solid #374151; background:#0b1220; color:var(--txt); }
+  button { padding:6px 10px; border-radius:4px; border:1px solid #374151; background:#1f2937; color:var(--txt); cursor:pointer; font-size:13px; }
+  button:hover { background:#273449; } button.pri { background:#7e22ce; border-color:#7e22ce; } button.on { background:var(--ok); border-color:var(--ok); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; } .row > * { flex:1; }
+  .card { border:1px solid var(--line); border-radius:6px; padding:8px; margin-bottom:8px; }
+  .card.sel { border-color:var(--acc); }
+  .mut { color:var(--mut); font-size:12px; } .ok { color:#4ade80; } .ko { color:#f87171; }
+  .modes button { flex:1 1 45%; }
+  #bottom { display:grid; grid-template-columns: 1fr 360px; border-top:1px solid var(--line); min-height:0; }
+  #camwrap { position:relative; background:#000; display:flex; align-items:center; justify-content:center; min-height:0; }
+  #cam { max-width:100%; max-height:100%; }
+  #log { overflow-y:auto; padding:8px; font:12px ui-monospace, monospace; border-left:1px solid var(--line); }
+  #log div { white-space:pre-wrap; } .tag { display:inline-block; padding:0 4px; border-radius:3px; background:#374151; font-size:11px; }
+  .bat { height:6px; background:#374151; border-radius:3px; overflow:hidden; } .bat > div { height:100%; }
+</style>
+</head>
+<body>
+<aside>
+  <div class="banner">SIMULATEUR – positions et images FICTIVES (affichées « SIMULÉ » dans la plateforme)</div>
+  <h1>Simulateur de drones</h1>
+  <div class="mut">Envoie des positions, des photos à la demande et un flux vidéo de synthèse à la plateforme, par son API machine.</div>
+
+  <h2>Connexion à la plateforme</h2>
+  <label>Adresse de la plateforme (API)</label><input id="api" placeholder="http://localhost:4000">
+  <label>Clé d'API (Administration → Clés d'API, portée « Positions / trajectoires de drones »)</label><input id="key" type="password" placeholder="fdz_…">
+  <div class="row" style="margin-top:6px"><button id="saveCfg" class="pri">Enregistrer</button><button id="testCfg">Tester</button></div>
+  <div id="cfgMsg" class="mut" style="margin-top:4px"></div>
+
+  <h2>Territoire et ordres de mission</h2>
+  <div class="row"><button id="loadFleet" class="pri">⟳ Charger la flotte du territoire</button></div>
+  <label style="display:flex;gap:6px;align-items:center;color:var(--txt)"><input id="autoExec" type="checkbox" checked style="width:auto">Exécuter automatiquement les ordres validés (simulation)</label>
+  <div class="mut">Seules les missions VALIDÉES dans la plateforme (vérification d'alerte, suivi d'incendie) arrivent ici. Le résultat de la vérification reste saisi par un opérateur.</div>
+  <label>Accélération du temps simulé (vol, batterie, durée d'orbite)</label>
+  <select id="timeScale"><option value="1">× 1 (temps réel)</option><option value="5">× 5</option><option value="20">× 20 (démonstration)</option></select>
+  <div id="orders" style="margin-top:6px" class="mut">Aucun ordre.</div>
+
+  <h2>Drones simulés</h2>
+  <div class="row"><input id="newCode" placeholder="Code du drone dans la plateforme (ex. DEMO-DRN-01)"><button id="addDrone" style="flex:0 0 auto">Ajouter</button></div>
+  <div class="mut">« Charger la flotte » ajoute tous les drones du territoire de la clé, à leur base. Un drone peut aussi être ajouté à la main (le code doit exister dans la plateforme).</div>
+  <div id="drones" style="margin-top:8px"></div>
+
+  <h2>Action sur la carte (drone sélectionné)</h2>
+  <div class="row modes">
+    <button data-mode="placer">📍 Placer</button><button data-mode="aller">➜ Aller ici</button>
+    <button data-mode="orbite">⟳ Orbiter ici</button><button data-mode="trajet">✚ Point de trajet</button>
+    <button data-mode="feu">🔥 Feu simulé</button><button data-mode="aucun">✋ Aucun</button>
+  </div>
+  <div id="modeMsg" class="mut" style="margin-top:4px">Aucune action : faites glisser la carte.</div>
+  <div class="row" style="margin-top:6px"><button id="rtb">⌂ Retour base</button><button id="hover">⏸ Stationnaire</button><button id="startPath">▶ Suivre le trajet</button><button id="clearPath">Effacer trajet</button></div>
+
+  <h2>Paramètres du drone sélectionné</h2>
+  <div class="row">
+    <div><label>Vitesse (m/s)</label><input id="pSpeed" type="number" min="1" max="40" value="12"></div>
+    <div><label>Altitude (m sol)</label><input id="pAlt" type="number" min="20" max="1500" value="150"></div>
+    <div><label>Autonomie (min)</label><input id="pEnd" type="number" min="5" max="600" value="45"></div>
+  </div>
+  <div class="row">
+    <div><label>Envoi positions (s)</label><input id="pInt" type="number" min="1" max="30" value="2"></div>
+    <div><label>Images vidéo / s</label><input id="pFps" type="number" min="0.2" max="4" step="0.1" value="1"></div>
+  </div>
+  <div class="row" style="margin-top:6px"><button id="photoNow">📷 Photo spontanée</button><button id="photoIR">🌡️ Photo thermique</button></div>
+  <h2>Feux simulés</h2>
+  <div id="fires" class="mut">Aucun. Mode « 🔥 Feu simulé » puis clic sur la carte. Un feu grandit avec le temps ; sa fumée part sous le vent.</div>
+  <div class="row"><div><label>Vent – vient du (°)</label><input id="windDir" type="number" min="0" max="359" value="300"></div><div><label>Vent (km/h)</label><input id="windKmh" type="number" min="0" max="80" value="25"></div></div>
+</aside>
+<main>
+  <div id="map"></div>
+  <div id="bottom">
+    <div id="camwrap"><canvas id="cam" width="640" height="360"></canvas></div>
+    <div id="log"></div>
+  </div>
+</main>
+<script src="camera.js"></script>
+<script src="sim.js"></script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+{
+  "name": "fire-management-algeria",
+  "version": "0.15.0",
+  "private": true,
+  "description": "Plateforme nationale de surveillance, détection, alerte et simulation des incendies de forêt en Algérie",
+  "workspaces": [
+    "shared",
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web,sci -c green,cyan,magenta \"npm run dev -w backend\" \"npm run dev -w frontend\" \"node scripts/science.mjs\"",
+    "build": "npm run build -w backend && npm run build -w frontend",
+    "start": "npm run start -w backend",
+    "db:migrate": "npm run db:migrate -w backend",
+    "db:seed": "npm run db:seed -w backend",
+    "db:reset": "npm run db:reset -w backend",
+    "db:setup": "npm run db:migrate && npm run db:seed",
+    "db:backup": "node scripts/backup.mjs",
+    "test": "npm run test -w backend && node scripts/science.mjs test",
+    "typecheck": "npm run typecheck -w backend && npm run typecheck -w frontend",
+    "science": "node scripts/science.mjs",
+    "science:setup": "node scripts/science.mjs setup",
+    "db:referentiels": "npm run db:referentiels -w backend",
+    "science:check": "node scripts/science.mjs check"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

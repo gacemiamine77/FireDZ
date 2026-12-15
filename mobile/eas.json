@@ -1,0 +1,13 @@
+{
+  "cli": { "version": ">= 16.0.0", "appVersionSource": "local" },
+  "build": {
+    "base": { "env": { "API_URL": "https://feux.example.dz" } },
+    "citoyen-apk":      { "extends": "base", "distribution": "internal", "android": { "buildType": "apk" }, "env": { "APP_PROFILE": "citizen" } },
+    "citoyen-aab":      { "extends": "base", "android": { "buildType": "app-bundle" }, "env": { "APP_PROFILE": "citizen" } },
+    "agent-apk":        { "extends": "base", "distribution": "internal", "android": { "buildType": "apk" }, "env": { "APP_PROFILE": "forest-agent" } },
+    "agent-aab":        { "extends": "base", "android": { "buildType": "app-bundle" }, "env": { "APP_PROFILE": "forest-agent" } },
+    "vigie-apk":        { "extends": "base", "distribution": "internal", "android": { "buildType": "apk" }, "env": { "APP_PROFILE": "lookout" } },
+    "drone-apk":        { "extends": "base", "distribution": "internal", "android": { "buildType": "apk" }, "env": { "APP_PROFILE": "drone-operator" } },
+    "responsable-apk":  { "extends": "base", "distribution": "internal", "android": { "buildType": "apk" }, "env": { "APP_PROFILE": "management" } }
+  }
+}

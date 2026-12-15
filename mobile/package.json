@@ -1,0 +1,47 @@
+{
+  "name": "feux-algerie-mobile",
+  "version": "1.0.0",
+  "main": "index.ts",
+  "dependencies": {
+    "@react-native-community/netinfo": "^12.0.1",
+    "expo": "~58.1.1",
+    "expo-build-properties": "~58.0.12",
+    "expo-constants": "~58.0.16",
+    "expo-crypto": "~58.0.9",
+    "expo-device": "~58.0.5",
+    "expo-file-system": "~58.0.16",
+    "expo-image-picker": "~58.0.10",
+    "expo-localization": "~58.0.5",
+    "expo-location": "~58.0.24",
+    "expo-notifications": "~58.1.11",
+    "expo-secure-store": "~58.0.3",
+    "expo-sqlite": "~58.0.18",
+    "expo-status-bar": "~58.0.5",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-webview": "^14.0.1"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "typescript": "~6.0.3"
+  },
+  "scripts": {
+    "start": "expo start",
+    "start:citoyen": "APP_PROFILE=citizen expo start",
+    "start:agent": "APP_PROFILE=forest-agent expo start",
+    "start:vigie": "APP_PROFILE=lookout expo start",
+    "start:drone": "APP_PROFILE=drone-operator expo start",
+    "start:responsable": "APP_PROFILE=management expo start",
+    "android": "expo run:android",
+    "typecheck": "tsc --noEmit",
+    "build:citoyen:apk": "eas build -p android --profile citoyen-apk",
+    "build:citoyen:aab": "eas build -p android --profile citoyen-aab",
+    "build:agent:apk": "eas build -p android --profile agent-apk",
+    "build:vigie:apk": "eas build -p android --profile vigie-apk",
+    "build:drone:apk": "eas build -p android --profile drone-apk",
+    "build:responsable:apk": "eas build -p android --profile responsable-apk",
+    "build:local:citoyen": "APP_PROFILE=citizen expo prebuild -p android --clean && cd android && ./gradlew assembleRelease",
+    "build:windows": "construire-apk.bat"
+  },
+  "private": true
+}

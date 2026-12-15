@@ -1,0 +1,60 @@
+# Blueprint Render : plateforme (API + interface web) et moteur scientifique (Python).
+# Base de données : Neon (PostgreSQL + PostGIS), hors de Render – coller sa chaîne de connexion dans DATABASE_URL.
+# Render → New → Blueprint → choisir ce dépôt GitHub. Les valeurs « sync: false » sont demandées à la création.
+services:
+  # ------------------------------------------------------------ Plateforme (API + interface web + temps réel)
+  - type: web
+    name: fire-dz
+    runtime: node
+    plan: free                 # gratuit : mise en veille après 15 min sans visite → « starter » pour la production
+    region: frankfurt
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm run db:deploy -w backend && npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        sync: false              # Neon : chaîne « Direct connection » (sans -pooler), se terminant par ?sslmode=require
+      - key: JWT_SECRET
+        generateValue: true
+      - key: IP_HASH_SALT
+        generateValue: true
+      - key: CREDENTIALS_KEY
+        generateValue: true
+      - key: TRUST_PROXY
+        value: "1"
+      - key: DEMO_MODE
+        value: "true"            # false en production réelle
+      - key: SEED_DEMO
+        value: "true"            # jeu de démonstration chargé seulement si la base est vide
+      - key: ADMIN_EMAIL
+        sync: false              # premier administrateur (créé une seule fois)
+      - key: ADMIN_PASSWORD
+        sync: false              # 12 caractères minimum ; à retirer après la première connexion
+      - key: SCHEDULER_ENABLED
+        value: "true"
+      - key: SATELLITE_POLLER_ENABLED
+        value: "false"
+      - key: SCIENCE_URL
+        sync: false              # adresse publique du moteur, ex. https://fire-dz-science.onrender.com
+      - key: SCIENCE_TOKEN
+        fromService: { type: web, name: fire-dz-science, envVarKey: SCIENCE_TOKEN }
+      - key: UPLOAD_DIR
+        value: ./uploads         # éphémère en gratuit (photos perdues au redémarrage) → disque persistant en payant
+
+  # ------------------------------------------------------------ Moteur scientifique (facultatif)
+  - type: web
+    name: fire-dz-science
+    runtime: python
+    plan: free                 # 512 Mo de mémoire : suffisant pour démarrer, juste pour les gros calculs → « starter »
+    region: frankfurt
+    rootDir: scientific
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: uvicorn service.app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: SCIENCE_TOKEN
+        generateValue: true      # jeton partagé avec la plateforme : le moteur refuse toute autre requête
