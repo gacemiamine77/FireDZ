@@ -157,6 +157,8 @@ function Stations() {
   const [manual, setManual] = useState<any | null>(null);
   const [move, setMove] = useState<any | null>(null);
   const [create, setCreate] = useState(false);
+  const [edit, setEdit] = useState<any | null>(null);
+  const canEdit = useCanEdit();
   const [csv, setCsv] = useState<any>(null);
   const [err, setErr] = useState<unknown>(null);
   const upload = async (file: File) => {
@@ -194,7 +196,8 @@ function Stations() {
                 <Td className="whitespace-nowrap">
                   <Button size="sm" variant="ghost" onClick={() => setChart(s)}>Série 48 h</Button>
                   {can('observations.create') && <Button size="sm" variant="ghost" onClick={() => setManual(s)}>Saisie</Button>}
-                  {s.type === 'mobile' && can('resources.manage') && <Button size="sm" variant="ghost" onClick={() => setMove(s)}>Déplacer</Button>}
+                  {s.type === 'mobile' && canEdit('resources.manage', s) && <Button size="sm" variant="ghost" onClick={() => setMove(s)}>Déplacer</Button>}
+                  {canEdit('resources.manage', s) && <Button size="sm" variant="ghost" onClick={() => setEdit(s)}>Modifier</Button>}
                 </Td>
               </tr>
             ))}
@@ -205,6 +208,7 @@ function Stations() {
       <ManualObs station={manual} onClose={() => setManual(null)} onDone={() => { setManual(null); list.reload(); }} />
       <MoveStation station={move} onClose={() => setMove(null)} onDone={() => { setMove(null); list.reload(); }} />
       <CreateStation open={create} onClose={() => setCreate(false)} onDone={() => { setCreate(false); list.reload(); }} />
+      <EditResource kind="stations" row={edit} onClose={() => setEdit(null)} onDone={() => { setEdit(null); list.reload(); }} />
     </Card>
   );
 }
@@ -292,6 +296,84 @@ function CreateStation({ open, onClose, onDone }: { open: boolean; onClose: () =
   );
 }
 
+// ---------------- Modification des attributs ----------------
+type FieldDef = { k: string; label: string; type?: 'text' | 'number' | 'select' | 'checkbox'; options?: [string, string][]; hint?: string; full?: boolean };
+const COMMON: FieldDef[] = [{ k: 'code', label: 'Code' }, { k: 'nom', label: 'Nom' }, { k: 'organisme', label: 'Organisme' }];
+const POS: FieldDef[] = [{ k: 'lat', label: 'Latitude', type: 'number' }, { k: 'lon', label: 'Longitude (négative à l\'ouest)', type: 'number' }];
+const EDIT_FIELDS: Record<string, { title: string; fields: FieldDef[]; posLabel?: string }> = {
+  stations: { title: 'Modifier la station', fields: [...COMMON,
+    { k: 'type', label: 'Type', type: 'select', options: [['onm_fixe', 'Fixe (ONM)'], ['mobile', 'Mobile / portable'], ['locale', 'Locale (partenaire)']] },
+    { k: 'wmo_id', label: 'Numéro OMM', hint: '5 chiffres ; vide = aucun' }, { k: 'altitude_m', label: 'Altitude (m)', type: 'number' }, { k: 'commune', label: 'Commune' },
+    { k: 'acquisition_mode', label: 'Mode d\'acquisition', type: 'select', options: ['api', 'csv', 'excel', 'service_web', 'iot', 'saisie_manuelle', 'import_fichier'].map((m) => [m, m]) }, ...POS] },
+  lookouts: { title: 'Modifier le poste de vigie', fields: [...COMMON, { k: 'altitude_m', label: 'Altitude (m)', type: 'number' },
+    { k: 'visibility_radius_km', label: 'Rayon de visibilité (km)', type: 'number' }, { k: 'commune', label: 'Commune' },
+    { k: 'personnel', label: 'Personnel' }, { k: 'comm_means', label: 'Moyen de liaison' }, ...POS] },
+  cameras: { title: 'Modifier la caméra', fields: [...COMMON,
+    { k: 'camera_type', label: 'Type', type: 'select', options: [['visible', 'Visible'], ['thermique', 'Thermique'], ['bispectrale', 'Bispectrale']] },
+    { k: 'azimuth_deg', label: 'Orientation (°)', type: 'number' }, { k: 'fov_deg', label: 'Champ de vision (°)', type: 'number' }, { k: 'range_km', label: 'Portée (km)', type: 'number' },
+    { k: 'resolution', label: 'Résolution' },
+    { k: 'stream_protocol', label: 'Protocole du flux', type: 'select', options: [['', 'non raccordé'], ['rtsp', 'RTSP'], ['onvif', 'ONVIF'], ['http_snapshot', 'Image HTTP'], ['autre', 'autre']] },
+    { k: 'stream_url', label: 'Nouvelle adresse du flux', hint: 'Vide = inchangée (l\'adresse actuelle n\'est jamais affichée)' },
+    { k: 'effacer_flux', label: 'Effacer l\'adresse du flux', type: 'checkbox' }, ...POS] },
+  drones: { title: 'Modifier le drone', posLabel: 'base', fields: [{ k: 'organisme', label: 'Organisme' },
+    { k: 'drone_type', label: 'Type', type: 'select', options: [['multirotor', 'Multirotor'], ['voilure_fixe', 'Voilure fixe'], ['vtol', 'VTOL']] },
+    { k: 'modele', label: 'Modèle' }, { k: 'operator_name', label: 'Télépilote' }, { k: 'endurance_min', label: 'Autonomie (min)', type: 'number' },
+    { k: 'max_range_km', label: 'Portée max (km)', type: 'number' }, { k: 'cruise_speed_kmh', label: 'Vitesse de croisière (km/h)', type: 'number' },
+    { k: 'has_visible_cam', label: 'Caméra visible', type: 'checkbox' }, { k: 'has_thermal_cam', label: 'Caméra thermique', type: 'checkbox' },
+    { k: 'lat', label: 'Latitude de la base', type: 'number' }, { k: 'lon', label: 'Longitude de la base', type: 'number' }] },
+};
+
+/** Un compte de wilaya ne modifie que les moyens de sa wilaya (contrôlé aussi par le serveur). */
+function useCanEdit() {
+  const { can, user } = useAuth();
+  const wilayaAccount = can('referentiels.wilaya') && !can('referentiels.manage');
+  return (perm: 'resources.manage' | 'drones.manage', row: any) => can(perm) && (!wilayaAccount || row.wilaya_code === user?.wilayaCode);
+}
+
+function EditResource({ kind, row, onClose, onDone }: { kind: keyof typeof EDIT_FIELDS; row: any | null; onClose: () => void; onDone: () => void }) {
+  const cfg = EDIT_FIELDS[kind];
+  const init = (r: any) => {
+    const v: any = {};
+    for (const f of cfg.fields) v[f.k] = f.k === 'stream_url' ? '' : f.type === 'checkbox' ? !!r?.[f.k] : (r?.[f.k] ?? '');
+    if (kind === 'drones') { v.lat = r?.home_lat ?? ''; v.lon = r?.home_lon ?? ''; }
+    for (const k of ['lat', 'lon']) if (v[k] !== '' && v[k] != null) v[k] = String(Math.round(Number(v[k]) * 1e6) / 1e6);
+    return v;
+  };
+  const [v, setV] = useState<any>(() => init(row));
+  const [err, setErr] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const [key, setKey] = useState<string | null>(null);
+  if (row && key !== row.id) { setKey(row.id); setV(init(row)); setErr(null); }
+  const save = async () => {
+    setErr(null); setBusy(true);
+    const body: any = {};
+    for (const f of cfg.fields) {
+      const x = v[f.k];
+      if (f.type === 'checkbox') body[f.k] = !!x;
+      else if (f.type === 'number') body[f.k] = x === '' || x == null ? (['lat', 'lon'].includes(f.k) ? undefined : null) : Number(String(x).replace(',', '.'));
+      else body[f.k] = typeof x === 'string' ? x.trim() : x;
+      if (body[f.k] === undefined) delete body[f.k];
+    }
+    if (kind === 'cameras' && !body.stream_url) delete body.stream_url;
+    if (kind === 'drones') delete body.code;
+    try { const r = await api(`/resources/${kind}/${row.id}`, { method: 'PUT', body }); onDone(); return r; } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal open={!!row} title={`${cfg.title}${row ? ` ${row.code}` : ''}`} onClose={onClose}>
+      <div className="grid grid-cols-2 gap-2">
+        {cfg.fields.map((f) => f.type === 'checkbox'
+          ? <label key={f.k} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!v[f.k]} onChange={(e) => setV({ ...v, [f.k]: e.target.checked })} />{f.label}</label>
+          : <Field key={f.k} label={f.label} hint={f.hint}>{f.type === 'select'
+            ? <select className={inputCls} value={v[f.k] ?? ''} onChange={(e) => setV({ ...v, [f.k]: e.target.value })}>{f.options!.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>
+            : <input className={inputCls} value={v[f.k] ?? ''} onChange={(e) => setV({ ...v, [f.k]: e.target.value })} />}</Field>)}
+        <p className="col-span-2 text-xs text-gray-500">Changer les coordonnées recalcule la wilaya{kind === 'stations' ? ' et s\'inscrit dans l\'historique des positions de la station' : ''}. Chaque modification est inscrite au journal d'audit (valeurs avant / après).</p>
+        <div className="col-span-2"><ErrorMsg error={err} /></div>
+        <div className="col-span-2 flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Annuler</Button><Button disabled={busy} onClick={save}>{busy ? 'Enregistrement…' : 'Enregistrer'}</Button></div>
+      </div>
+    </Modal>
+  );
+}
+
 const STATUS_LABEL: Record<string, string> = { operationnel: 'opérationnel', disponible: 'disponible', en_mission: 'en mission', maintenance: 'maintenance', hors_service: 'hors service', hors_ligne: 'hors ligne' };
 function StatusSelect({ value, onChange }: { value: string; onChange: (s: string) => void }) {
   return <select className={cx(inputCls, 'w-auto py-0.5 text-xs', STATUS_CLS[value])} value={value} onChange={(e) => onChange(e.target.value)}>
@@ -348,11 +430,14 @@ function Lookouts() {
   const list = useData(() => api('/resources/lookouts'), []);
   const [obs, setObs] = useState<any | null>(null);
   const [create, setCreate] = useState(false);
+  const [edit, setEdit] = useState<any | null>(null);
+  const canEdit = useCanEdit();
   const [err, setErr] = useState<unknown>(null);
   return (
     <Card title={`Postes de vigie (${list.data?.length ?? '…'})`} actions={can('resources.manage') ? <Button size="sm" onClick={() => setCreate(true)}>+ Nouveau poste de vigie</Button> : undefined}>
       <ErrorMsg error={list.error || err} />
       <NewResource kind="lookouts" open={create} onClose={() => setCreate(false)} onDone={() => { setCreate(false); list.reload(); }} />
+      <EditResource kind="lookouts" row={edit} onClose={() => setEdit(null)} onDone={() => { setEdit(null); list.reload(); }} />
       <table className="w-full text-sm">
         <thead><tr className="border-b"><Th>Code</Th><Th>Nom</Th><Th>Wilaya</Th><Th>Altitude</Th><Th>Rayon visibilité</Th><Th>Personnel / liaison</Th><Th>État</Th><Th>Dernière observation</Th><Th></Th></tr></thead>
         <tbody>
@@ -361,11 +446,12 @@ function Lookouts() {
               <Td className="font-mono text-xs">{l.code} <DemoTag show={l.is_demo} /></Td><Td>{l.nom}</Td><Td className="text-xs">{l.wilaya}</Td>
               <Td className="text-xs">{l.altitude_m ?? '—'} m</Td><Td className="text-xs">{l.visibility_radius_km} km</Td>
               <Td className="text-xs">{l.personnel}<div className="text-gray-500">{l.comm_means}</div></Td>
-              <Td>{can('resources.manage') && (!user?.wilayaCode || l.wilaya_code === user.wilayaCode) ? <StatusSelect value={l.status} onChange={async (st) => { try { await api(`/resources/lookouts/${l.id}/status`, { method: 'PATCH', body: { status: st } }); list.reload(); } catch (e) { setErr(e); } }} /> : <Status s={l.status} />}</Td>
+              <Td>{canEdit('resources.manage', l) ? <StatusSelect value={l.status} onChange={async (st) => { try { await api(`/resources/lookouts/${l.id}/status`, { method: 'PATCH', body: { status: st } }); list.reload(); } catch (e) { setErr(e); } }} /> : <Status s={l.status} />}</Td>
               <Td className="text-xs">{l.last_observation ? ago(l.last_observation) : '—'}</Td>
               <Td className="whitespace-nowrap">
                 <Button size="sm" variant="ghost" onClick={() => nav(`/carte?lon=${l.lon}&lat=${l.lat}&z=11`)}>Carte</Button>
                 {can('observations.create') && l.status === 'operationnel' && <Button size="sm" onClick={() => setObs(l)}>Signaler</Button>}
+                {canEdit('resources.manage', l) && <Button size="sm" variant="ghost" onClick={() => setEdit(l)}>Modifier</Button>}
               </Td>
             </tr>
           ))}
@@ -417,10 +503,13 @@ function Cameras() {
   const [v, setV] = useState({ detection_type: 'anomalie_thermique', azimuth_deg: '', distance_km: '', confidence: '0.8' });
   const [err, setErr] = useState<unknown>(null);
   const [create, setCreate] = useState(false);
+  const [edit, setEdit] = useState<any | null>(null);
+  const canEdit = useCanEdit();
   return (
     <Card title={`Caméras (${list.data?.length ?? '…'})`} actions={can('resources.manage') ? <Button size="sm" onClick={() => setCreate(true)}>+ Nouvelle caméra</Button> : undefined}>
       <ErrorMsg error={list.error || err} />
       <NewResource kind="cameras" open={create} onClose={() => setCreate(false)} onDone={() => { setCreate(false); list.reload(); }} />
+      <EditResource kind="cameras" row={edit} onClose={() => setEdit(null)} onDone={() => { setEdit(null); list.reload(); }} />
       <p className="mb-2 text-xs text-gray-500">Les flux vidéo (RTSP/ONVIF) ne sont pas encore raccordés : seules les métadonnées et les détections saisies ou issues d'un module IA externe sont gérées. Toute détection crée une alerte à vérifier, jamais un incendie confirmé.</p>
       <table className="w-full text-sm">
         <thead><tr className="border-b"><Th>Code</Th><Th>Nom</Th><Th>Type</Th><Th>Orientation / champ</Th><Th>Portée</Th><Th>Flux</Th><Th>État</Th><Th></Th></tr></thead>
@@ -430,9 +519,10 @@ function Cameras() {
               <Td className="font-mono text-xs">{c.code} <DemoTag show={c.is_demo} /></Td><Td>{c.nom}<div className="text-xs text-gray-500">{c.wilaya}</div></Td><Td className="text-xs">{c.camera_type}</Td>
               <Td className="text-xs">{c.azimuth_deg}° / {c.fov_deg}°</Td><Td className="text-xs">{c.range_km} km</Td>
               <Td className="text-xs">{c.stream_protocol ?? '—'} {c.stream_available ? '(disponible)' : '(non raccordé)'}</Td>
-              <Td>{can('resources.manage') && (!user?.wilayaCode || c.wilaya_code === user.wilayaCode) ? <StatusSelect value={c.status} onChange={async (st) => { try { await api(`/resources/cameras/${c.id}/status`, { method: 'PATCH', body: { status: st } }); list.reload(); } catch (e) { setErr(e); } }} /> : <Status s={c.status} />}</Td>
+              <Td>{canEdit('resources.manage', c) ? <StatusSelect value={c.status} onChange={async (st) => { try { await api(`/resources/cameras/${c.id}/status`, { method: 'PATCH', body: { status: st } }); list.reload(); } catch (e) { setErr(e); } }} /> : <Status s={c.status} />}</Td>
               <Td className="whitespace-nowrap"><Button size="sm" variant="ghost" onClick={() => nav(`/carte?lon=${c.lon}&lat=${c.lat}&z=11`)}>Carte</Button>
-                {can('observations.create') && <Button size="sm" onClick={() => { setDet(c); setV({ ...v, azimuth_deg: String(c.azimuth_deg) }); }}>Détection</Button>}</Td>
+                {can('observations.create') && <Button size="sm" onClick={() => { setDet(c); setV({ ...v, azimuth_deg: String(c.azimuth_deg) }); }}>Détection</Button>}
+                {canEdit('resources.manage', c) && <Button size="sm" variant="ghost" onClick={() => setEdit(c)}>Modifier</Button>}</Td>
             </tr>
           ))}
         </tbody>
@@ -460,6 +550,8 @@ function Drones() {
   const update = async (id: string, body: any) => { try { await api(`/resources/drones/${id}`, { method: 'PATCH', body }); list.reload(); } catch (e) { setErr(e); } };
   const [camera, setCamera] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [editD, setEditD] = useState<any | null>(null);
+  const canEditD = useCanEdit();
   return (
     <div className="space-y-3">
       <Card title={`Drones (${list.data?.length ?? '…'})`} actions={can('drones.manage') ? <Button size="sm" onClick={() => setCreating(true)}>+ Nouveau drone</Button> : undefined}>
@@ -485,6 +577,7 @@ function Drones() {
                     : <span className="text-gray-400">aucune télémétrie</span>}
                   {can('missions.record_result') && <TrackUpload code={d.code} onDone={list.reload} />}
                   <button className="text-forest-700 hover:underline" onClick={() => setCamera(d.code)}>📷 Caméra{d.photos ? ` (${d.photos})` : ''}</button>
+                  {canEditD('drones.manage', d) && <button className="ms-2 text-forest-700 hover:underline" onClick={() => setEditD(d)}>Modifier</button>}
                 </Td>
               </tr>
             ))}
@@ -497,6 +590,7 @@ function Drones() {
       </Card>
       {camera && <DroneCamera code={camera} onClose={() => { setCamera(null); list.reload(); }} />}
       <CreateDrone open={creating} onClose={() => setCreating(false)} onDone={() => { setCreating(false); list.reload(); }} />
+      <EditResource kind="drones" row={editD} onClose={() => setEditD(null)} onDone={() => { setEditD(null); list.reload(); }} />
       <Card title="Missions de vérification récentes">
         <table className="w-full text-sm">
           <thead><tr className="border-b"><Th>Alerte</Th><Th>Moyen</Th><Th>Statut</Th><Th>Proposée</Th><Th>Résultat</Th></tr></thead>

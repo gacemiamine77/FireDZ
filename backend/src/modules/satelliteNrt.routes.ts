@@ -129,16 +129,37 @@ satelliteNrtRouter.get('/products', requirePerm('alerts.read'), ah(async (req, r
     [req.query.source ?? null, limit]));
 }));
 
+/**
+ * Détections récentes. Par défaut SANS celles situées hors d'Algérie (rectangle de requête plus large que le pays) ;
+ * `hors_algerie=1` les ajoute. Le résumé des détections écartées accompagne toujours la liste.
+ */
 satelliteNrtRouter.get('/detections', requirePerm('alerts.read'), ah(async (req, res) => {
   const hours = Math.min(24 * 14, Number(req.query.hours ?? 24));
-  const sp: unknown[] = [hours, req.query.source ?? null];
+  const withOutside = req.query.hors_algerie === '1' || req.query.hors_algerie === 'true';
+  const sp: unknown[] = [hours, req.query.source || null];
   const sc = geomCond(await scopeOf(req), 'geom', sp);
-  res.json(await query(
+  const rows = await query(
     `SELECT id, source, source_name, sensor, satellite, observed_at, published_at, received_at, processed_at,
             ST_X(geom) lon, ST_Y(geom) lat, confidence, confidence_norm, fire_probability, frp_mw, frp_uncertainty_mw, pixel_size_m, pixel_count,
-            in_forest, round(forest_distance_m) AS forest_distance_m, alert_id, alert_decision, delay_publication_s, delay_reception_s, delay_processing_s, is_demo
+            in_forest, round(forest_distance_m) AS forest_distance_m, alert_id, alert_decision, round(border_distance_m) AS border_distance_m,
+            delay_publication_s, delay_reception_s, delay_processing_s, is_demo
        FROM satellite_detections WHERE observed_at > now() - make_interval(hours => $1) AND ($2::text IS NULL OR source_name = $2) AND ${sc}
-      ORDER BY observed_at DESC LIMIT 2000`, sp));
+        ${withOutside ? '' : `AND alert_decision IS DISTINCT FROM 'hors_algerie'`}
+      ORDER BY observed_at DESC LIMIT 2000`, sp);
+  const out = await one(
+    `SELECT count(*)::int n, round(min(border_distance_m) / 1000.0, 1) min_km, round((percentile_cont(0.5) WITHIN GROUP (ORDER BY border_distance_m) / 1000.0)::numeric, 1) mediane_km,
+            count(*) FILTER (WHERE border_distance_m < 10000)::int pres_frontiere
+       FROM satellite_detections WHERE observed_at > now() - make_interval(hours => $1) AND ($2::text IS NULL OR source_name = $2) AND alert_decision = 'hors_algerie'`,
+    [hours, req.query.source || null]);
+  const parSource = await query(
+    `SELECT COALESCE(source_name, source) source, count(*)::int n FROM satellite_detections
+      WHERE observed_at > now() - make_interval(hours => $1) AND ($2::text IS NULL OR source_name = $2) AND alert_decision = 'hors_algerie'
+      GROUP BY 1 ORDER BY 2 DESC`, [hours, req.query.source || null]);
+  res.setHeader('X-Hors-Algerie', String(out?.n ?? 0));
+  res.json(req.query.format === 'liste' ? rows : {
+    detections: rows,
+    hors_algerie: { nombre: out?.n ?? 0, affichees: withOutside, distance_min_km: out?.min_km, distance_mediane_km: out?.mediane_km, a_moins_de_10_km: out?.pres_frontiere ?? 0, par_source: parSource },
+  });
 }));
 
 // ---------------------------------------------------------------- administration des sources et identifiants

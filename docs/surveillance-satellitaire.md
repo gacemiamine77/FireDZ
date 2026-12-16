@@ -179,3 +179,12 @@ Elles peuvent changer.
 | `scientific/satellite/synthetic.py` | Générateurs de fichiers **synthétiques** (tests, démonstration) |
 | `frontend/src/pages/SatellitePage.tsx` | Page Satellites |
 | `backend/tests/satellite.test.ts`, `scientific/tests/test_satellite.py` | Tests sur serveurs simulés et fichiers synthétiques |
+
+
+## Détections « hors Algérie » (v0.21)
+
+Les services satellitaires sont interrogés sur un **rectangle** : −8,7 à 12,0° de longitude, 18,9 à 37,2° de latitude (variables `FIRMS_BBOX`, `SATELLITE_BBOX`). Ce rectangle englobe l'Algérie, mais déborde sur le Maroc, la Tunisie, la Libye, le Niger, le Mali, la Mauritanie et la mer. Les détections situées à plus de 2 km de la frontière nationale (OpenStreetMap) sont classées « hors Algérie » et ne déclenchent aucune alerte : ce sont en général des feux agricoles, des torchères pétrolières ou des feux de brousse réellement situés dans ces pays.
+
+Depuis la v0.21 :
+- **Distance à la frontière** : elle est enregistrée pour chaque détection hors Algérie et affichée dans la liste. Une détection très proche de la frontière peut être un feu frontalier. Si une grande part des détections se trouvait à quelques km seulement de la frontière, ce serait plutôt le signe d'une erreur de position, à signaler.
+- **Affichage** : ces détections sont **masquées par défaut**, dans la liste et sur la carte. Un résumé indique leur nombre, leur répartition par source et leur distance à la frontière, avec un lien pour les afficher.

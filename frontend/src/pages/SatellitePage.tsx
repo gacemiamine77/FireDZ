@@ -42,12 +42,15 @@ export default function SatellitePage() {
   const [hours, setHours] = useState(24);
   const latency = useData(() => api('/satellite-nrt/latency', { params: { hours } }), [hours]);
   const [srcFilter, setSrcFilter] = useState('');
-  const dets = useData(() => api('/satellite-nrt/detections', { params: { hours, source: srcFilter } }), [hours, srcFilter]);
+  const [outside, setOutside] = useState(false);
+  const detsR = useData(() => api('/satellite-nrt/detections', { params: { hours, source: srcFilter, hors_algerie: outside ? '1' : '' } }), [hours, srcFilter, outside]);
+  const dets = { ...detsR, data: detsR.data?.detections as any[] | undefined };
+  const ha = detsR.data?.hors_algerie;
   const products = useData(() => api('/satellite-nrt/products', { params: { limit: 60, source: srcFilter } }), [srcFilter]);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<unknown>(null);
   const [msg, setMsg] = useState('');
-  useRealtime(['satellite:poll', 'satellite:detections'], () => { sources.reload(); dets.reload(); products.reload(); latency.reload(); });
+  useRealtime(['satellite:poll', 'satellite:detections'], () => { sources.reload(); detsR.reload(); products.reload(); latency.reload(); });
 
   const run = async (key: string, fn: () => Promise<any>, ok: (r: any) => string) => {
     setBusy(key); setErr(null); setMsg('');
@@ -167,6 +170,14 @@ export default function SatellitePage() {
           <option value="">Toutes les sources</option>
           {list.map((s: any) => <option key={s.name} value={s.name}>{s.name}</option>)}
         </select>}>
+        {ha && ha.nombre > 0 && <div className="mb-2 rounded bg-gray-50 p-2 text-xs text-gray-700">
+          <b>{ha.nombre} détection(s) hors d'Algérie</b> sur la période{ha.par_source?.length ? ` (${ha.par_source.map((x: any) => `${x.source} : ${x.n}`).join(', ')})` : ''},
+          {' '}de {ha.distance_min_km ?? '?'} km à la frontière au plus près (médiane {ha.distance_mediane_km ?? '?'} km).
+          {' '}Les services satellitaires sont interrogés sur un rectangle qui englobe l'Algérie mais déborde sur les pays voisins et la mer : ces détections y sont réellement
+          (feux agricoles, torchères, feux de brousse…) et ne déclenchent aucune alerte.
+          {ha.a_moins_de_10_km > 0 && <span className="text-amber-800"> {ha.a_moins_de_10_km} sont à moins de 10 km de la frontière : à regarder sur la carte (feu frontalier possible).</span>}
+          {' '}<button className="text-forest-700 underline" onClick={() => setOutside(!outside)}>{outside ? 'Les masquer' : 'Les afficher'}</button>
+        </div>}
         {!dets.data?.length ? <Empty>Aucune détection sur la période.</Empty> : (
           <div className="max-h-96 overflow-auto">
             <table className="w-full text-sm">
@@ -184,7 +195,8 @@ export default function SatellitePage() {
                       {d.frp_mw != null && <div>FRP {Number(d.frp_mw).toFixed(1)} MW{d.frp_uncertainty_mw != null ? ` ± ${Number(d.frp_uncertainty_mw).toFixed(1)}` : ''}</div>}
                       {d.fire_probability == null && d.confidence && <div>confiance {d.confidence}</div>}</Td>
                     <Td className="text-xs">{d.forest_distance_m == null ? '—' : d.in_forest ? 'oui' : `à ${(Number(d.forest_distance_m) / 1000).toFixed(1)} km`}</Td>
-                    <Td className="text-xs">{d.alert_id ? <Link className="text-forest-700 hover:underline" to={`/alertes/${d.alert_id}`}>{DECISION.alerte} →</Link> : DECISION[d.alert_decision] ?? d.alert_decision ?? '—'}</Td>
+                    <Td className="text-xs">{d.alert_id ? <Link className="text-forest-700 hover:underline" to={`/alertes/${d.alert_id}`}>{DECISION.alerte} →</Link> : DECISION[d.alert_decision] ?? d.alert_decision ?? '—'}
+                      {d.alert_decision === 'hors_algerie' && d.border_distance_m != null && <div className="text-gray-500">à {(Number(d.border_distance_m) / 1000).toFixed(1)} km de la frontière</div>}</Td>
                     <Td className="text-xs">{dur(d.delay_publication_s)}</Td>
                     <Td className="text-xs">{dur(d.delay_reception_s)}</Td>
                     <Td className="text-xs">{dur(d.delay_processing_s)}</Td>

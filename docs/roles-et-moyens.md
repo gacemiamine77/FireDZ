@@ -1,4 +1,4 @@
-# Rôles et ajout des moyens (stations, postes de vigie, caméras, drones) – v0.20
+# Rôles, ajout et modification des moyens (stations, postes de vigie, caméras, drones, moyens de lutte) – v0.20 / v0.21
 
 ## Qui peut faire quoi
 
@@ -30,6 +30,26 @@ Menu **Moyens de surveillance et de lutte**, onglet **Postes de vigie** ou **Cam
 - **Caméra** : code, nom, organisme, type (visible, thermique, bispectrale), coordonnées, orientation, champ de vision, portée, résolution, protocole et adresse du flux. L'adresse du flux est **confidentielle** : elle est conservée, mais n'apparaît jamais dans les listes ni dans le journal d'audit. Les flux vidéo ne sont pas encore raccordés. Une détection de caméra crée une alerte à vérifier, jamais un incendie confirmé.
 
 L'état de chaque poste ou caméra (opérationnel, maintenance, hors service) se change dans la liste.
+
+## Modifier les attributs d'un moyen (v0.21)
+
+Chaque ligne des onglets Stations météo, Postes de vigie, Caméras, Drones et Moyens de lutte a un bouton **Modifier**, qui ouvre la fiche pré-remplie. Seuls les champs changés sont enregistrés.
+
+| Moyen | Attributs modifiables |
+|---|---|
+| Station météo | code, nom, organisme, type, numéro OMM, altitude, commune, mode d'acquisition, coordonnées |
+| Poste de vigie | code, nom, organisme, altitude, rayon de visibilité, commune, personnel, moyen de liaison, coordonnées |
+| Caméra | code, nom, organisme, type, orientation, champ de vision, portée, résolution, protocole et adresse du flux (remplacer ou effacer), coordonnées |
+| Drone | organisme, type, modèle, télépilote, autonomie, portée, vitesse, caméras visible et thermique, base |
+| Moyen de lutte | code, nom, type, organisme, base et ses coordonnées, effectif, capacité en eau, vitesse, téléphone |
+
+Le code d'un drone ne se modifie pas : il relie le drone à sa passerelle de télémétrie.
+
+Règles :
+- Mêmes droits que pour l'ajout. Un compte de wilaya ne modifie que les moyens de **sa** wilaya : le bouton n'apparaît pas pour ceux des voisines, et le serveur refuse de toute façon.
+- Un changement de coordonnées recalcule la wilaya. Un point hors du territoire, ou hors de sa wilaya pour un compte de wilaya, est refusé. Pour une station, la correction est inscrite dans l'historique des positions.
+- Un code ou un numéro OMM déjà utilisé est refusé.
+- Chaque modification est inscrite au journal d'audit, avec les valeurs avant et après. L'adresse du flux d'une caméra n'y figure jamais, et n'est jamais affichée : le champ « Nouvelle adresse » vide la laisse inchangée.
 
 ## Ajouter toutes les stations synoptiques de l'ONM
 

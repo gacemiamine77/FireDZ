@@ -3,7 +3,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { parse as parseCsv } from 'csv-parse/sync';
 import { z } from 'zod';
-import { destinationPoint, lookoutLocationUncertaintyM, SOURCE_TYPES, STATION_TYPES, RESOURCE_STATUSES } from '@fdz/shared';
+import { destinationPoint, hasPermission, lookoutLocationUncertaintyM, SOURCE_TYPES, STATION_TYPES, RESOURCE_STATUSES } from '@fdz/shared';
 import { ah, HttpError, parse } from '../api/http';
 import { one, query, tx } from '../database/pool';
 import { requirePerm } from '../middleware/auth';
@@ -454,6 +454,96 @@ resourcesRouter.patch(
     await audit(req, 'drone.update', 'drone', req.params.id, b);
     emit('resource:update', { type: 'drone', id: req.params.id });
     res.json({ ok: true });
+  }),
+);
+
+// ======================= Modification des attributs d'un moyen =======================
+/**
+ * PUT /api/resources/:kind/:id – stations, postes de vigie, caméras, drones. Seuls les champs envoyés changent.
+ * Un compte de wilaya ne modifie que les moyens de SA wilaya et ne peut pas les déplacer hors de celle-ci ;
+ * un déplacement recalcule la wilaya (et, pour une station, est inscrit dans l'historique des positions).
+ */
+const txt = (min = 1, max = 200) => z.string().trim().min(min).max(max);
+const optNum = (a: number, b: number) => z.union([z.coerce.number().min(a).max(b), z.literal('').transform(() => null), z.null()]).optional();
+const optTxt = (max = 200) => z.union([z.string().trim().max(max), z.null()]).optional().transform((v) => (v === '' ? null : v));
+const CODE = z.string().trim().min(2).max(40).regex(/^[A-Za-z0-9_.-]+$/, 'Code : lettres, chiffres, tiret, point ou souligné uniquement');
+const EDIT: Record<string, { table: string; perm: 'resources.manage' | 'drones.manage'; geom: string; label: string; schema: z.ZodObject<any> }> = {
+  stations: { table: 'weather_stations', perm: 'resources.manage', geom: 'geom', label: 'station', schema: z.object({
+    code: CODE.optional(), nom: txt(2).optional(), organisme: txt(2).optional(), type: z.enum(STATION_TYPES).optional(),
+    altitude_m: optNum(-500, 5000), commune: optTxt(), acquisition_mode: z.enum(['api', 'csv', 'excel', 'service_web', 'iot', 'saisie_manuelle', 'import_fichier']).optional(),
+    wmo_id: z.union([z.string().regex(/^\d{5}$/, 'numéro OMM : 5 chiffres'), z.literal('').transform(() => null), z.null()]).optional() }) },
+  lookouts: { table: 'lookout_posts', perm: 'resources.manage', geom: 'geom', label: 'poste de vigie', schema: z.object({
+    code: CODE.optional(), nom: txt(2).optional(), organisme: txt(2).optional(), altitude_m: optNum(-500, 5000),
+    visibility_radius_km: z.coerce.number().positive().max(100).optional(), personnel: optTxt(), comm_means: optTxt(), commune: optTxt() }) },
+  cameras: { table: 'cameras', perm: 'resources.manage', geom: 'geom', label: 'caméra', schema: z.object({
+    code: CODE.optional(), nom: txt(2).optional(), organisme: txt(2).optional(), camera_type: z.enum(['visible', 'thermique', 'bispectrale']).optional(),
+    azimuth_deg: z.coerce.number().min(0).max(360).optional(), fov_deg: z.coerce.number().min(1).max(360).optional(),
+    range_km: z.coerce.number().positive().max(100).optional(), resolution: optTxt(60),
+    stream_protocol: z.union([z.enum(['rtsp', 'onvif', 'http_snapshot', 'autre']), z.literal('').transform(() => null), z.null()]).optional(),
+    stream_url: z.string().max(500).optional(), effacer_flux: z.boolean().optional() }) },
+  drones: { table: 'drones', perm: 'drones.manage', geom: 'home_geom', label: 'drone', schema: z.object({
+    organisme: txt(2).optional(), drone_type: z.enum(['multirotor', 'voilure_fixe', 'vtol']).optional(), modele: optTxt(),
+    endurance_min: z.coerce.number().int().min(5).max(1440).optional(), max_range_km: z.coerce.number().min(0.5).max(500).optional(),
+    cruise_speed_kmh: z.coerce.number().min(5).max(300).optional(), has_visible_cam: z.boolean().optional(), has_thermal_cam: z.boolean().optional(),
+    operator_name: optTxt() }) },
+};
+
+/** Compte de wilaya (gestion des données limitée à sa wilaya) ? */
+function wilayaAccount(req: any): number | null {
+  const u = req.user!;
+  return hasPermission(u.role, 'referentiels.wilaya') && !hasPermission(u.role, 'referentiels.manage') ? (u.wilayaCode ?? -1) : null;
+}
+
+resourcesRouter.put(
+  '/:kind(stations|lookouts|cameras|drones)/:id',
+  ah(async (req, res, next) => {
+    const spec = EDIT[req.params.kind];
+    return requirePerm(spec.perm)(req, res, async (err?: any) => {
+      if (err) return next(err);
+      try {
+        const b: any = spec.schema.extend({ lon: lon.optional(), lat: lat.optional() }).parse(req.body);
+        const cur = await one(`SELECT *, ST_X(${spec.geom}) _lon, ST_Y(${spec.geom}) _lat FROM ${spec.table} WHERE id::text = $1`, [req.params.id]);
+        if (!cur) throw new HttpError(404, `${spec.label} introuvable`);
+        const own = wilayaAccount(req);
+        if (own != null && cur.wilaya_code !== own) throw new HttpError(403, `Ce ${spec.label} est rattaché à la wilaya ${cur.wilaya_code} : sa modification revient à cette wilaya`);
+        const sets: string[] = [], vals: unknown[] = [req.params.id], avant: Record<string, unknown> = {}, apres: Record<string, unknown> = {};
+        const set = (col: string, v: unknown) => { vals.push(v); sets.push(`${col} = $${vals.length}`); avant[col] = cur[col]; apres[col] = v; };
+        for (const [k, v] of Object.entries(b)) {
+          if (['lon', 'lat', 'stream_url', 'effacer_flux'].includes(k) || v === undefined) continue;
+          if (String(cur[k] ?? '') === String(v ?? '')) continue;
+          if (k === 'code' && (await one(`SELECT 1 FROM ${spec.table} WHERE code = $1 AND id::text <> $2`, [v, req.params.id]))) throw new HttpError(409, `Le code « ${v} » existe déjà`);
+          if (k === 'wmo_id' && v && (await one(`SELECT 1 FROM weather_stations WHERE wmo_id = $1 AND id::text <> $2`, [v, req.params.id]))) throw new HttpError(409, `Le numéro OMM ${v} est déjà attribué à une autre station`);
+          set(k, v);
+        }
+        if (spec.table === 'cameras') {
+          if (b.effacer_flux) { sets.push('stream_url = NULL', 'stream_available = false'); apres.flux = 'effacé'; }
+          else if (b.stream_url && b.stream_url.trim()) { vals.push(b.stream_url.trim()); sets.push(`stream_url = $${vals.length}`); apres.flux = 'modifié'; }
+        }
+        let moved = false;
+        if (b.lon !== undefined && b.lat !== undefined && (Math.abs(b.lon - cur._lon) > 1e-7 || Math.abs(b.lat - cur._lat) > 1e-7)) {
+          const w = (await wilayaOfPoint(b.lon, b.lat)).code;
+          if (!w) throw new HttpError(400, 'Ce point est hors du territoire national (coordonnées à vérifier : longitude négative à l\'ouest de Greenwich)');
+          if (own != null && w !== own) throw new HttpError(403, `Ce point est dans la wilaya ${w} : un moyen de votre wilaya (${own}) ne peut pas y être placé`);
+          vals.push(b.lon, b.lat);
+          sets.push(`${spec.geom} = ST_SetSRID(ST_MakePoint($${vals.length - 1}, $${vals.length}), 4326)`);
+          if (spec.table === 'drones') sets.push(`geom = CASE WHEN status IN ('disponible','operationnel','maintenance','hors_service') THEN ST_SetSRID(ST_MakePoint($${vals.length - 1}, $${vals.length}), 4326) ELSE geom END`);
+          vals.push(w); sets.push(`wilaya_code = $${vals.length}`);
+          avant.position = [cur._lon, cur._lat]; apres.position = [b.lon, b.lat]; avant.wilaya_code = cur.wilaya_code; apres.wilaya_code = w;
+          moved = true;
+        }
+        if (!sets.length) return res.json({ ok: true, inchange: true });
+        await tx(async (c) => {
+          await c.query(`UPDATE ${spec.table} SET ${sets.join(', ')} WHERE id::text = $1`, vals);
+          if (moved && spec.table === 'weather_stations') {
+            await c.query(`INSERT INTO station_positions (station_id, geom, moved_by, comment) VALUES ($1, ST_SetSRID(ST_MakePoint($2,$3),4326), $4, 'Correction des coordonnées (modification)')`,
+              [req.params.id, b.lon, b.lat, req.user!.id]);
+          }
+        });
+        await audit(req, `${req.params.kind.replace(/s$/, '')}.edit`, req.params.kind, req.params.id, { avant, apres });
+        emit('resource:update', { type: req.params.kind, id: req.params.id });
+        res.json({ ok: true, modifie: Object.keys(apres) });
+      } catch (e) { next(e); }
+    });
   }),
 );
 

@@ -149,3 +149,87 @@ describe('import SYNOP et liste officielle des stations', () => {
     expect(r.body.lignes[0]).toMatchObject({ wmo: '60520', action: 'existe déjà (inchangée)' });
   });
 });
+
+describe('modification des attributs', () => {
+  it('poste de vigie : attributs et position ; wilaya recalculée ; audit avant/après', async () => {
+    const v = (await pool.query(`SELECT id, code, wilaya_code FROM lookout_posts WHERE code = 'VIG-15-T'`)).rows[0];
+    const r = await request(app).put(`/api/resources/lookouts/${v.id}`).set(as('wilaya15')).send({ nom: 'Vigie essai renommée', visibility_radius_km: 25, personnel: '3 guetteurs', lat: inW15.lat + 0.01, lon: inW15.lon });
+    expect(r.status).toBe(200);
+    const row = (await pool.query(`SELECT nom, visibility_radius_km::float rv, personnel, wilaya_code, ST_Y(geom) lat FROM lookout_posts WHERE id = $1`, [v.id])).rows[0];
+    expect(row).toMatchObject({ nom: 'Vigie essai renommée', rv: 25, personnel: '3 guetteurs', wilaya_code: 15 });
+    expect(row.lat).toBeCloseTo(inW15.lat + 0.01, 6);
+    const aud = (await pool.query(`SELECT details FROM audit_log WHERE action = 'lookout.edit' ORDER BY id DESC LIMIT 1`)).rows[0].details;
+    expect(aud.avant.nom).toBe('Vigie essai');
+    expect(aud.apres.nom).toBe('Vigie essai renommée');
+    // déplacement hors de sa wilaya refusé ; code déjà pris refusé
+    expect((await request(app).put(`/api/resources/lookouts/${v.id}`).set(as('wilaya15')).send({ ...inW31 })).status).toBe(403);
+    const other = (await pool.query(`SELECT code FROM lookout_posts WHERE id <> $1 LIMIT 1`, [v.id])).rows[0].code;
+    expect((await request(app).put(`/api/resources/lookouts/${v.id}`).set(as('wilaya15')).send({ code: other })).status).toBe(409);
+    // un agent ne modifie rien
+    expect((await request(app).put(`/api/resources/lookouts/${v.id}`).set(as('agent')).send({ nom: 'Piratage' })).status).toBe(403);
+  });
+
+  it('station : correction des coordonnées inscrite dans l\'historique, numéro OMM unique', async () => {
+    const st = (await pool.query(`SELECT id FROM weather_stations WHERE code = 'S-W15'`)).rows[0];
+    const r = await request(app).put(`/api/resources/stations/${st.id}`).set(as('wilaya15')).send({ altitude_m: 812, wmo_id: '60999', lat: inW15.lat + 0.02, lon: inW15.lon + 0.02 });
+    expect(r.status).toBe(409); // 60999 a été créée par l'import de la liste officielle
+    const ok = await request(app).put(`/api/resources/stations/${st.id}`).set(as('wilaya15')).send({ altitude_m: 812, wmo_id: '', lat: inW15.lat + 0.02, lon: inW15.lon + 0.02 });
+    expect(ok.status).toBe(200);
+    const h = (await pool.query(`SELECT count(*)::int n FROM station_positions WHERE station_id = $1 AND comment LIKE 'Correction%'`, [st.id])).rows[0].n;
+    expect(h).toBe(1);
+    expect(Number((await pool.query(`SELECT altitude_m FROM weather_stations WHERE id = $1`, [st.id])).rows[0].altitude_m)).toBe(812);
+  });
+
+  it('caméra : adresse du flux remplacée ou effacée, jamais renvoyée', async () => {
+    const c = (await pool.query(`SELECT id FROM cameras WHERE code = 'CAM-15-T'`)).rows[0];
+    expect((await request(app).put(`/api/resources/cameras/${c.id}`).set(as('wilaya15')).send({ azimuth_deg: 200, stream_url: 'rtsp://nouveau.example/x' })).status).toBe(200);
+    expect((await pool.query(`SELECT stream_url, azimuth_deg::float a FROM cameras WHERE id = $1`, [c.id])).rows[0]).toMatchObject({ stream_url: 'rtsp://nouveau.example/x', a: 200 });
+    // champ vide : adresse inchangée
+    await request(app).put(`/api/resources/cameras/${c.id}`).set(as('wilaya15')).send({ nom: 'Caméra Akfadou' }).expect(200);
+    expect((await pool.query(`SELECT stream_url FROM cameras WHERE id = $1`, [c.id])).rows[0].stream_url).toBe('rtsp://nouveau.example/x');
+    await request(app).put(`/api/resources/cameras/${c.id}`).set(as('wilaya15')).send({ effacer_flux: true }).expect(200);
+    expect((await pool.query(`SELECT stream_url FROM cameras WHERE id = $1`, [c.id])).rows[0].stream_url).toBeNull();
+    const aud = (await pool.query(`SELECT details FROM audit_log WHERE action = 'camera.edit' ORDER BY id`)).rows;
+    expect(JSON.stringify(aud)).not.toMatch(/nouveau\.example/);
+  });
+
+  it('drone : caractéristiques et base ; responsable drones oui, agent non', async () => {
+    const d = (await pool.query(`SELECT id FROM drones WHERE code = 'DRN-T1'`)).rows[0];
+    expect((await request(app).put(`/api/resources/drones/${d.id}`).set(as('drones')).send({ endurance_min: 55, has_thermal_cam: true, modele: 'Matrice 30T', lat: inW15.lat + 0.03, lon: inW15.lon })).status).toBe(200);
+    const row = (await pool.query(`SELECT endurance_min, has_thermal_cam, modele, ST_Y(home_geom) hl FROM drones WHERE id = $1`, [d.id])).rows[0];
+    expect(row).toMatchObject({ endurance_min: 55, has_thermal_cam: true, modele: 'Matrice 30T' });
+    expect(row.hl).toBeCloseTo(inW15.lat + 0.03, 6);
+    expect((await request(app).put(`/api/resources/drones/${d.id}`).set(as('agent')).send({ endurance_min: 10 })).status).toBe(403);
+  });
+
+  it('moyen de lutte : modification et territoire', async () => {
+    const created = await request(app).post('/api/prevention/units').set(as('wilaya15')).send({ code: 'CCF-15-T', nom: 'CCF essai', type: 'ccf', organisme: 'Protection civile', base_lon: inW15.lon, base_lat: inW15.lat });
+    expect(created.status).toBe(201);
+    const up = await request(app).patch(`/api/prevention/units/${created.body.id}`).set(as('wilaya15')).send({ nom: 'CCF Azazga', effectif: 6, capacite_eau_l: 4000, code: 'CCF-15-AZ' });
+    expect(up.status).toBe(200);
+    expect((await pool.query(`SELECT code, nom, effectif FROM intervention_units WHERE id = $1`, [created.body.id])).rows[0]).toMatchObject({ code: 'CCF-15-AZ', nom: 'CCF Azazga', effectif: 6 });
+    expect((await request(app).patch(`/api/prevention/units/${created.body.id}`).set(as('wilaya15')).send({ base_lon: inW31.lon, base_lat: inW31.lat })).status).toBe(403);
+    expect((await request(app).post('/api/prevention/units').set(as('wilaya15')).send({ code: 'CCF-31-T', nom: 'CCF Oran', type: 'ccf', organisme: 'Protection civile', base_lon: inW31.lon, base_lat: inW31.lat })).status).toBe(403);
+  });
+});
+
+describe('détections satellitaires hors d\'Algérie', () => {
+  it('classées hors Algérie avec leur distance à la frontière ; masquées par défaut', async () => {
+    const { storeDetections } = await import('../src/satellite/ingest');
+    const now = new Date();
+    const det = (id: string, lon: number, lat: number) => ({ externalId: id, sensor: 'VIIRS', satellite: 'N21', observedAt: now, lon, lat, confidenceRaw: 'h', confidenceNorm: 0.9, frpMw: 20, pixelSizeM: 375 });
+    // Libye (champ pétrolier), à ~300 km de la frontière ; puis un point en Algérie (Tizi Ouzou)
+    const r = await storeDetections('FIRMS_VIIRS_NOAA21_NRT', null, [det('LY-1', 13.0, 29.0) as any, det('DZ-1', inW15.lon, inW15.lat) as any], { receivedAt: now });
+    expect(r.decisions.hors_algerie).toBe(1);
+    const ly = (await pool.query(`SELECT alert_decision, border_distance_m::float m FROM satellite_detections WHERE external_id = 'LY-1'`)).rows[0];
+    expect(ly.alert_decision).toBe('hors_algerie');
+    expect(ly.m).toBeGreaterThan(50_000);
+    const list = await request(app).get('/api/satellite-nrt/detections').set(as('admin'));
+    expect(list.body.detections.some((d: any) => d.alert_decision === 'hors_algerie')).toBe(false);
+    expect(list.body.hors_algerie.nombre).toBeGreaterThanOrEqual(1);
+    expect(list.body.hors_algerie.distance_min_km).toBeGreaterThan(50);
+    const all = await request(app).get('/api/satellite-nrt/detections').query({ hors_algerie: '1' }).set(as('admin'));
+    expect(all.body.detections.find((d: any) => d.alert_decision === 'hors_algerie').border_distance_m).toBeGreaterThan(50_000);
+  });
+});
+

@@ -13,6 +13,8 @@ import { z } from 'zod';
 import { ah, HttpError, parse } from '../api/http';
 import { one, query, tx } from '../database/pool';
 import { requirePerm } from '../middleware/auth';
+import { hasPermission } from '@fdz/shared';
+import { wilayaOfPoint } from '../services/dataScope';
 import { audit } from '../services/audit';
 import { emit } from '../realtime/io';
 import { zonalStats } from '../risk/maps';
@@ -110,8 +112,26 @@ preventionRouter.get('/units', requirePerm('resources.read'), filterByTerritory(
   res.json(rows.map((r) => ({ ...r, type_label: UNIT_TYPE_LABELS[r.type] })));
 }));
 
+/** Compte de wilaya : moyens de lutte de SA wilaya seulement (les voisines restent visibles). */
+async function unitScope(req: any, unitId: string | null, lon?: number, lat?: number) {
+  const u = req.user!;
+  const own = hasPermission(u.role, 'referentiels.wilaya') && !hasPermission(u.role, 'referentiels.manage') ? (u.wilayaCode ?? -1) : null;
+  if (unitId) {
+    const r = await one(`SELECT wilaya_code FROM intervention_units WHERE id = $1`, [unitId]);
+    if (r && own != null && r.wilaya_code !== own) throw new HttpError(403, `Moyen de la wilaya ${r.wilaya_code} : sa gestion revient à cette wilaya`);
+  }
+  if (lon !== undefined && lat !== undefined) {
+    const w = (await wilayaOfPoint(lon, lat)).code;
+    if (!w) throw new HttpError(400, 'Base hors du territoire national (coordonnées à vérifier : longitude négative à l\'ouest de Greenwich)');
+    if (own != null && w !== own) throw new HttpError(403, `Cette base est dans la wilaya ${w} : vous ne gérez que les moyens de votre wilaya (${own})`);
+    return w;
+  }
+  return null;
+}
+
 preventionRouter.post('/units', requirePerm('units.manage'), ah(async (req, res) => {
   const b = parse(unitSchema, req.body);
+  await unitScope(req, null, b.base_lon, b.base_lat);
   if (await one(`SELECT 1 FROM intervention_units WHERE code = $1`, [b.code])) throw new HttpError(409, `Le code ${b.code} existe déjà`);
   const r = await one(
     `INSERT INTO intervention_units (code, nom, type, organisme, effectif, capacite_eau_l, vitesse_kmh, base_geom, position_geom, base_nom, telephone, commentaire, wilaya_code)
@@ -130,10 +150,13 @@ preventionRouter.patch('/units/:id', requirePerm('units.manage'), ah(async (req,
   }), req.body);
   const u = await one(`SELECT * FROM intervention_units WHERE id = $1`, [req.params.id]);
   if (!u) throw new HttpError(404, 'Moyen introuvable');
+  const newW = await unitScope(req, req.params.id, b.base_lon, b.base_lat);
+  if (b.code !== undefined && b.code !== u.code && (await one(`SELECT 1 FROM intervention_units WHERE code = $1`, [b.code]))) throw new HttpError(409, `Le code ${b.code} existe déjà`);
   if (b.statut && u.statut === 'engage') throw new HttpError(409, 'Moyen engagé sur un incendie : le désengager depuis le suivi de l\'incendie');
   const sets: string[] = [], vals: unknown[] = [req.params.id];
   const set = (col: string, v: unknown) => { vals.push(v); sets.push(`${col} = $${vals.length}`); };
-  for (const k of ['nom', 'type', 'organisme', 'effectif', 'capacite_eau_l', 'vitesse_kmh', 'base_nom', 'telephone', 'commentaire', 'statut'] as const)
+  if (newW != null && newW !== u.wilaya_code) set('wilaya_code', newW);
+  for (const k of ['code', 'nom', 'type', 'organisme', 'effectif', 'capacite_eau_l', 'vitesse_kmh', 'base_nom', 'telephone', 'commentaire', 'statut'] as const)
     if ((b as any)[k] !== undefined) set(k, (b as any)[k]);
   if (b.base_lon !== undefined && b.base_lat !== undefined) {
     vals.push(b.base_lon, b.base_lat);
@@ -144,7 +167,7 @@ preventionRouter.patch('/units/:id', requirePerm('units.manage'), ah(async (req,
   if (b.statut === 'disponible' && u.statut === 'prepositionne') sets.push(`plan_id = NULL`);
   if (!sets.length) return res.json({ ok: true });
   await query(`UPDATE intervention_units SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, vals);
-  await audit(req, 'unit.update', 'intervention_unit', req.params.id, b);
+  await audit(req, 'unit.update', 'intervention_unit', req.params.id, { avant: Object.fromEntries(Object.keys(b).map((k) => [k, u[k]])), apres: b });
   invalidatePreventionCache(); emit('layers:refresh', { kind: 'units' });
   res.json({ ok: true });
 }));
@@ -152,6 +175,7 @@ preventionRouter.patch('/units/:id', requirePerm('units.manage'), ah(async (req,
 preventionRouter.delete('/units/:id', requirePerm('units.manage'), ah(async (req, res) => {
   const u = await one(`SELECT code, statut FROM intervention_units WHERE id = $1`, [req.params.id]);
   if (!u) throw new HttpError(404, 'Moyen introuvable');
+  await unitScope(req, req.params.id);
   if (u.statut === 'engage') throw new HttpError(409, 'Moyen engagé sur un incendie : le désengager d\'abord');
   await query(`DELETE FROM intervention_units WHERE id = $1`, [req.params.id]);
   await audit(req, 'unit.delete', 'intervention_unit', req.params.id, { code: u.code });

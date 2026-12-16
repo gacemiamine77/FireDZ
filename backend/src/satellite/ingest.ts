@@ -189,7 +189,10 @@ export async function storeDetections(
     bump(decision);
     await query(
       `UPDATE satellite_detections SET alert_id = $2, alert_decision = $3, processed_at = now(),
-              delay_processing_s = EXTRACT(EPOCH FROM (now() - observed_at))::int WHERE id = $1`,
+              delay_processing_s = EXTRACT(EPOCH FROM (now() - observed_at))::int,
+              border_distance_m = CASE WHEN $3 = 'hors_algerie'
+                THEN (SELECT min(ST_Distance(nb.geom::geography, satellite_detections.geom::geography)) FROM national_boundary nb) END
+        WHERE id = $1`,
       [row.id, alertId, decision],
     );
   }

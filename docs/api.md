@@ -270,6 +270,9 @@ Source de facteur `{ "type": "theme", "theme": "routes" }` : toutes les couches 
 | POST | `/resources/cameras` | `resources.manage` | création (v0.20) ; `stream_url` conservée, jamais renvoyée |
 | PATCH | `/resources/lookouts/:id/status`, `/resources/cameras/:id/status` | `resources.manage` | `{ status }` ; compte de wilaya : sa wilaya seulement |
 
+| PUT | `/resources/{stations,lookouts,cameras,drones}/:id` | `resources.manage` (drones : `drones.manage`) | modification des attributs et des coordonnées (v0.21) ; audit avant / après |
+| GET | `/satellite-nrt/detections` | `alerts.read` | `{ detections, hors_algerie: { nombre, distance_min_km, distance_mediane_km, a_moins_de_10_km, par_source } }` ; `hors_algerie=1` pour les inclure |
+
 Création et modification des moyens (stations, postes de vigie, caméras) : un compte de wilaya ne travaille que dans sa wilaya ; un point hors du territoire national est refusé. Drones : permission `drones.manage`.
 
 ## Consignes et notifications (`/notices`)

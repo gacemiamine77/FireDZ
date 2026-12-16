@@ -21,6 +21,10 @@ export default function UnitsPanel() {
   const [type, setType] = useState('');
   const [statut, setStatut] = useState('');
   const [open, setOpen] = useState(false);
+  const [edit, setEdit] = useState<any | null>(null);
+  const { user } = useAuth();
+  const wilayaAccount = can('referentiels.wilaya') && !can('referentiels.manage');
+  const mine = (u: any) => !wilayaAccount || u.wilaya_code === user?.wilayaCode;
   const [err, setErr] = useState<unknown>(null);
   const rows = (units.data ?? []).filter((u) => (!type || u.type === type) && (!statut || u.statut === statut));
   const counts: Record<string, number> = {};
@@ -64,22 +68,28 @@ export default function UnitsPanel() {
                 <td className="px-2 text-right">{u.vitesse_kmh ? `${Math.round(u.vitesse_kmh)} km/h` : 'défaut'}</td>
                 <td className="px-2 text-gray-500">{fmtDate(u.position_at)}</td>
                 <td className="whitespace-nowrap px-2 text-right">
-                  {can('units.manage') && u.statut !== 'engage' && (u.statut === 'indisponible'
+                  {can('units.manage') && mine(u) && <Button size="sm" variant="ghost" onClick={() => setEdit(u)}>Modifier</Button>}
+                  {can('units.manage') && mine(u) && u.statut !== 'engage' && (u.statut === 'indisponible'
                     ? <Button size="sm" variant="ghost" onClick={() => setStatus(u, 'disponible')}>Rendre disponible</Button>
                     : <Button size="sm" variant="ghost" onClick={() => setStatus(u, 'indisponible')}>Indisponible</Button>)}
-                  {can('units.manage') && u.statut !== 'engage' && <Button size="sm" variant="ghost" className="text-red-700" onClick={() => remove(u)}>✕</Button>}
+                  {can('units.manage') && mine(u) && u.statut !== 'engage' && <Button size="sm" variant="ghost" className="text-red-700" onClick={() => remove(u)}>✕</Button>}
                 </td>
               </tr>))}
             </tbody>
           </table>
         </div>)}
       <CreateUnit open={open} onClose={() => setOpen(false)} onDone={() => { setOpen(false); units.reload(); }} />
+      <CreateUnit open={!!edit} unit={edit} onClose={() => setEdit(null)} onDone={() => { setEdit(null); units.reload(); }} />
     </Card>
   );
 }
 
-function CreateUnit({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
-  const [f, setF] = useState<Record<string, string>>({ type: 'ccf', organisme: 'Protection civile' });
+function CreateUnit({ open, unit, onClose, onDone }: { open: boolean; unit?: any; onClose: () => void; onDone: () => void }) {
+  const fromUnit = (u: any) => Object.fromEntries(Object.entries({ code: u.code, nom: u.nom, type: u.type, organisme: u.organisme, base_nom: u.base_nom, base_lon: u.base_lon, base_lat: u.base_lat,
+    effectif: u.effectif, capacite_eau_l: u.capacite_eau_l, vitesse_kmh: u.vitesse_kmh, telephone: u.telephone, commentaire: u.commentaire }).map(([k, v]) => [k, v == null ? '' : String(v)]));
+  const [f, setF] = useState<Record<string, string>>(() => (unit ? fromUnit(unit) : { type: 'ccf', organisme: 'Protection civile' }));
+  const [key, setKey] = useState<string | null>(unit?.id ?? null);
+  if (unit && key !== unit.id) { setKey(unit.id); setF(fromUnit(unit)); }
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const set = (k: string) => (e: any) => setF((x) => ({ ...x, [k]: e.target.value }));
@@ -87,13 +97,17 @@ function CreateUnit({ open, onClose, onDone }: { open: boolean; onClose: () => v
     e.preventDefault(); setErr(null); setBusy(true);
     try {
       const body: any = { ...f };
-      for (const k of ['effectif', 'capacite_eau_l', 'vitesse_kmh', 'base_lon', 'base_lat']) if (body[k] === '' || body[k] === undefined) delete body[k];
-      await api('/prevention/units', { body });
-      setF({ type: 'ccf', organisme: 'Protection civile' }); onDone();
+      for (const k of ['effectif', 'capacite_eau_l', 'vitesse_kmh']) if (body[k] === '' || body[k] === undefined) body[k] = unit ? null : undefined;
+      for (const k of ['base_lon', 'base_lat']) if (body[k] === '' || body[k] === undefined) delete body[k];
+      for (const k of ['base_nom', 'telephone', 'commentaire']) if (unit && body[k] === '') body[k] = null;
+      if (unit) await api(`/prevention/units/${unit.id}`, { method: 'PATCH', body });
+      else await api('/prevention/units', { body });
+      if (!unit) setF({ type: 'ccf', organisme: 'Protection civile' });
+      onDone();
     } catch (x) { setErr(x); } finally { setBusy(false); }
   };
   return (
-    <Modal open={open} title="Nouveau moyen de lutte" onClose={onClose}>
+    <Modal open={open} title={unit ? `Modifier le moyen ${unit.code}` : 'Nouveau moyen de lutte'} onClose={onClose}>
       <form onSubmit={submit} className="grid grid-cols-2 gap-3">
         <Field label="Code (unique)"><input required className={inputCls} value={f.code ?? ''} onChange={set('code')} placeholder="CCF-15-03" /></Field>
         <Field label="Type"><select className={inputCls} value={f.type} onChange={set('type')}>{Object.entries(UNIT_TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
