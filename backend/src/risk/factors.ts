@@ -12,11 +12,11 @@
  * Les facteurs dynamiques (météo du jour, calendrier, historique) sont calculés par le moteur à chaque échantillon.
  */
 import crypto from 'node:crypto';
-import path from 'node:path';
-import { COAST_APPROX, haversineM, inNationalMask, NATIONAL_EAST_LIMIT, NATIONAL_GRID, type GridDef } from '@fdz/shared';
+import { cellCenter, COAST_APPROX, haversineM, inNationalMask, NATIONAL_EAST_LIMIT, NATIONAL_GRID, type GridDef } from '@fdz/shared';
 import type pg from 'pg';
 import { one, pool, query } from '../database/pool';
 import { science } from '../services/science';
+import { rasterSources } from '../services/rasterStore';
 import { getSetting } from '../services/settings';
 
 export const SOURCE_TABLES: Record<string, { label: string; geom: string }> = {
@@ -204,17 +204,25 @@ export async function computeFactor(factorId: number, opts: { wilaya?: number } 
       note = `${lc.occupation_sol.nom}`;
     } else if (src.type === 'relief') {
       // Traitement wilaya par wilaya : chaque wilaya calcule ses cellules avec SES rasters ; puis rasters nationaux pour le reste
-      const rasters = await query(`SELECT id, nom, path, kind, unite, wilaya_code FROM dem_sources WHERE active ORDER BY resolution_m ASC NULLS LAST, id DESC`);
+      const rasters = await query(`SELECT id, nom, path, stockage, kind, unite, wilaya_code FROM dem_sources WHERE active ORDER BY resolution_m ASC NULLS LAST, id DESC`);
       if (!rasters.length) throw new Error('Aucun MNT, raster de pente ou d\'exposition importé (Administration → Référentiels et relief)');
       const wil = await gridWilayas(g);
       const byW = new Map<number | null, any[]>();
       for (const r of rasters) { const k = r.wilaya_code ?? null; if (!byW.has(k)) byW.set(k, []); byW.get(k)!.push(r); }
       const done = new Set<number>();
       const parts: string[] = [];
-      const src2 = (list: any[]) => list.map((r) => ({ kind: r.kind, path: path.resolve(r.path), unite: r.unite, nom: r.nom }));
       const run = async (cells: number[], list: any[], label: string) => {
         if (!cells.length) return;
-        const r = await science<{ values: (number | null)[]; avertissements: string[] }>('/factors/relief', { grid: g, cellules: cells, variable: src.variable, sources: src2(list) }, 1_800_000);
+        // seules les tuiles qui recouvrent ces cellules sont lues dans la base
+        let w0 = Infinity, s0 = Infinity, e0 = -Infinity, n0 = -Infinity;
+        for (const i of cells) {
+          const c = cellCenter(g, Math.floor(i / g.ncols), i % g.ncols);
+          w0 = Math.min(w0, c.lon); e0 = Math.max(e0, c.lon); s0 = Math.min(s0, c.lat); n0 = Math.max(n0, c.lat);
+        }
+        const h = g.step / 2 + 0.005;
+        const sources = await rasterSources(list.map((r) => ({ ...r, wilaya: r.wilaya_code })), [w0 - h, s0 - h, e0 + h, n0 + h]);
+        if (!sources.length) { parts.push(`${label} : aucun raster sur la zone`); return; }
+        const r = await science<{ values: (number | null)[]; avertissements: string[] }>('/factors/relief', { grid: g, cellules: cells, variable: src.variable, sources }, 1_800_000);
         let n = 0;
         for (const i of cells) { const v = r.values[i]; if (v != null) { full[i] = v; done.add(i); n++; } }
         parts.push(`${label} : ${n} cellule(s)`);

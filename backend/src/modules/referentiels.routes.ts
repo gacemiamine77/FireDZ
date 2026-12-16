@@ -17,6 +17,7 @@ import { one, query, tx } from '../database/pool';
 import { requireAnyPerm, requirePerm } from '../middleware/auth';
 import { dataScope, overlapWithWilaya, targetWilaya } from '../services/dataScope';
 import { markFactorsStale } from '../risk/factors';
+import { bboxAround, checkQuota, insertRaster, prepareRaster, rasterSources, rasterUsage, type Bbox } from '../services/rasterStore';
 import { audit } from '../services/audit';
 import { science } from '../services/science';
 import { readFile } from './history.routes';
@@ -87,9 +88,10 @@ referentielsRouter.get('/', requirePerm('resources.read'), ah(async (_req, res) 
       (SELECT json_build_object('total', count(*), 'champ_calcule', count(viewshed)) FROM lookout_posts) AS vigies`);
   const imports = await query(`SELECT i.id, i.layer, i.filename, i.format, i.mode, i.dry_run, i.report->'resume' AS resume, i.source, i.created_at, u.full_name
                                  FROM reference_imports i LEFT JOIN users u ON u.id = i.user_id ORDER BY i.id DESC LIMIT 30`);
-  const dems = await query(`SELECT d.id, d.nom, d.kind, d.unite, d.wilaya_code, w.nom_fr wilaya, d.resolution_m, d.crs, d.source, d.licence, d.active, d.created_at,
+  const dems = await query(`SELECT d.id, d.nom, d.kind, d.unite, d.wilaya_code, w.nom_fr wilaya, d.resolution_m, d.crs, d.crs_origine, d.stockage, d.nb_tuiles,
+                                   round(d.octets / 1e6, 1) taille_mo, d.valeurs, d.source, d.licence, d.active, d.created_at,
                                    ST_AsGeoJSON(d.emprise)::json AS emprise FROM dem_sources d LEFT JOIN wilayas w ON w.code = d.wilaya_code ORDER BY d.wilaya_code NULLS FIRST, d.kind, d.id DESC`);
-  res.json({ ...counts, imports, mnt: dems });
+  res.json({ ...counts, imports, mnt: dems, stockage_rasters: await rasterUsage() });
 }));
 
 referentielsRouter.post('/import', requireAnyPerm('referentiels.manage', 'referentiels.wilaya'), upload.single('file'), ah(async (req, res) => {
@@ -256,7 +258,6 @@ referentielsRouter.post('/import', requireAnyPerm('referentiels.manage', 'refere
 }));
 
 // ---------------------------------------------------------------- MNT et champ de vision des vigies
-const demDir = () => { const d = path.join(config.uploadDir, 'dem'); fs.mkdirSync(d, { recursive: true }); return d; };
 
 referentielsRouter.post('/mnt', requireAnyPerm('referentiels.manage', 'referentiels.wilaya'), demUpload.single('file'), ah(async (req, res) => {
   if (!req.file) throw new HttpError(400, 'Fichier GeoTIFF manquant (champ « file »)');
@@ -271,30 +272,29 @@ referentielsRouter.post('/mnt', requireAnyPerm('referentiels.manage', 'referenti
   if (!/\.(tif|tiff)$/i.test(req.file.originalname)) { cleanup(); throw new HttpError(400, 'Format attendu : GeoTIFF (.tif)'); }
   let scope, wilaya: number | null;
   try { scope = dataScope(req); wilaya = targetWilaya(scope, b.data.wilaya_code); } catch (e) { cleanup(); throw e; }
-  const dest = path.join(demDir(), `${Date.now()}_${req.file.originalname.replace(/[^\w.-]/g, '_')}`);
-  fs.renameSync(req.file.path, dest);
-  let info: any;
+  // Rangement DANS la base (tuiles PostGIS) : rien ne dépend du disque de l'hébergeur ni de la machine du moteur
+  let prep;
   try {
-    info = await science('/terrain/inspect', { path: path.resolve(dest) }, 120_000);
-  } catch (e) {
-    fs.rmSync(dest, { force: true });
-    throw e;
+    prep = await prepareRaster(fs.readFileSync(req.file.path), b.data.kind, b.data.kind === 'pente' ? b.data.unite : undefined);
+  } finally {
+    cleanup();
   }
-  const [w, s, e, n] = info.bounds_4326;
+  const [w, s, e, n] = prep.bounds_4326;
+  const info: any = { crs: prep.crs_origine, bounds_4326: prep.bounds_4326, resolution_m: prep.resolution_m, nb_tuiles: prep.tuiles.length,
+    taille_mo: Math.round(prep.octets / 1e5) / 10, valeurs: { min: prep.min, max: prep.max } };
   if (wilaya) {
     const ov = await overlapWithWilaya(wilaya, [w, s, e, n]);
-    if (!ov.touche) { fs.rmSync(dest, { force: true }); throw new HttpError(400, `Le raster ne recouvre pas la wilaya ${wilaya} (emprise ${[w, s, e, n].map((x: number) => x.toFixed(3)).join(', ')}) : coordonnées ou projection à vérifier`); }
+    if (!ov.touche) throw new HttpError(400, `Le raster ne recouvre pas la wilaya ${wilaya} (emprise ${[w, s, e, n].map((x: number) => x.toFixed(3)).join(', ')}) : coordonnées ou projection à vérifier`);
     info.couverture_wilaya = Math.round(ov.couvre * 1000) / 10;
   }
-  const row = await one(
-    `INSERT INTO dem_sources (nom, path, emprise, resolution_m, crs, source, licence, uploaded_by, kind, unite, wilaya_code)
-     VALUES ($1,$2,ST_MakeEnvelope($3,$4,$5,$6,4326),$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-    [b.data.nom || req.file.originalname, path.resolve(dest), w, s, e, n, info.resolution_m, info.crs, b.data.source || null, b.data.licence || null, req.user!.id,
-     b.data.kind, b.data.kind === 'pente' ? b.data.unite : null, wilaya]);
+  await checkQuota(prep.octets);
+  const id = await insertRaster({ nom: b.data.nom || req.file.originalname, kind: b.data.kind, unite: b.data.kind === 'pente' ? b.data.unite! : null, wilaya,
+    source: b.data.source || null, licence: b.data.licence || null, userId: req.user!.id }, prep);
   // les facteurs de relief seront recalculés avec ce raster
   await markFactorsStale(`source->>'type' = 'relief'`, [], wilaya);
-  await audit(req, 'referentiels.mnt', 'dem_sources', String(row!.id), { ...info, kind: b.data.kind, wilaya });
-  res.status(201).json({ id: row!.id, kind: b.data.kind, wilaya_code: wilaya, ...info });
+  info.occupation = await rasterUsage();
+  await audit(req, 'referentiels.mnt', 'dem_sources', String(id), { ...info, kind: b.data.kind, wilaya });
+  res.status(201).json({ id, kind: b.data.kind, wilaya_code: wilaya, ...info });
 }));
 
 /** Calcule le champ de vision de chaque poste de vigie couvert par un MNT actif. */
@@ -320,9 +320,14 @@ referentielsRouter.post('/vigies/champ-de-vision', requireAnyPerm('referentiels.
   }
   const resultats: any[] = [];
   for (const [demId, list] of byDem) {
-    const dem = await one('SELECT path FROM dem_sources WHERE id = $1', [demId]);
+    const dem = await one('SELECT id, nom, kind, unite, stockage, path FROM dem_sources WHERE id = $1', [demId]);
+    // seulement les tuiles qui recouvrent les cercles de visibilité des postes
+    const boxes = list.map((p) => bboxAround(p.lon, p.lat, Number(p.visibility_radius_km) * 1000 + 500));
+    const bbox: Bbox = [Math.min(...boxes.map((x) => x[0])), Math.min(...boxes.map((x) => x[1])), Math.max(...boxes.map((x) => x[2])), Math.max(...boxes.map((x) => x[3]))];
+    const [src] = await rasterSources([dem], bbox);
+    if (!src) { for (const p of list) sansMnt.push(p.nom); continue; }
     const r = await science<{ resultats: any[] }>('/terrain/viewshed', {
-      path: dem.path, target_height_m: b.target_height_m, refraction_k: b.refraction_k,
+      ...(src.tuiles ? { tuiles: src.tuiles } : { path: src.path }), target_height_m: b.target_height_m, refraction_k: b.refraction_k,
       observers: list.map((p) => ({ id: p.id, lon: p.lon, lat: p.lat, radius_m: Number(p.visibility_radius_km) * 1000, observer_height_m: b.observer_height_m ?? 10 })),
     }, 600_000);
     for (const x of r.resultats) {
@@ -348,7 +353,7 @@ referentielsRouter.delete('/mnt/:id', requireAnyPerm('referentiels.manage', 'ref
   await query('UPDATE lookout_posts SET viewshed = NULL, viewshed_area_km2 = NULL, viewshed_computed_at = NULL WHERE viewshed_dem_id = $1', [Number(req.params.id)]);
   const d = await one('DELETE FROM dem_sources WHERE id = $1 RETURNING path', [Number(req.params.id)]);
   if (!d) throw new HttpError(404, 'MNT inconnu');
-  fs.rmSync(d.path, { force: true });
+  if (d.path) fs.rmSync(d.path, { force: true }); // ancien stockage « fichier » ; les tuiles en base partent avec la ligne
   await audit(req, 'referentiels.mnt_delete', 'dem_sources', req.params.id, null);
   res.json({ ok: true });
 }));

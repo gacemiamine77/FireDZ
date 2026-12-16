@@ -246,7 +246,7 @@ Le résumé d'entrée d'une simulation (`inputs_summary.vent`) conserve la séri
 
 | Méthode | Chemin | Droits | Rôle |
 |---|---|---|---|
-| POST | `/referentiels/mnt` | `referentiels.manage` ou `referentiels.wilaya` | GeoTIFF : `kind` (mnt, pente, exposition), `unite` (pente), `wilaya_code` (imposé pour un compte de wilaya) ; l'emprise doit toucher la wilaya |
+| POST | `/referentiels/mnt` | `referentiels.manage` ou `referentiels.wilaya` | GeoTIFF : `kind` (mnt, pente, exposition), `unite` (pente), `wilaya_code` (imposé pour un compte de wilaya) ; l'emprise doit toucher la wilaya ; rangé en tuiles dans la base (v0.18) ; 413 si le quota `stockage_rasters` serait dépassé. `GET /referentiels` renvoie `stockage_rasters` (Mo utilisés, base entière, quota) |
 | DELETE | `/referentiels/mnt/:id` | idem | rasters de sa wilaya seulement pour un compte de wilaya |
 | POST | `/referentiels/import` | idem | compte de wilaya : massifs, enjeux, points d'eau, stations ; objets hors wilaya refusés ; « remplacer » limité à la wilaya |
 | POST | `/eclosion/couches` | `risk.manage` ou `referentiels.wilaya` | `theme`, `wilaya_code`, `remplacer` ; réponse `objets`, `hors_wilaya`, `remplacees` |

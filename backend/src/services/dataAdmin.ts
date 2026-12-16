@@ -34,7 +34,7 @@ const ALWAYS_KEEP = new Set([
 /** Moyens et référentiels métier : vidés seulement si demandé. */
 export const RESOURCE_TABLES = [
   'weather_stations', 'station_positions', 'lookout_posts', 'cameras', 'drones', 'intervention_units', 'forest_massifs',
-  'sensitive_sites', 'water_points', 'restricted_airspace', 'assembly_points', 'dem_sources', 'ml_models',
+  'sensitive_sites', 'water_points', 'restricted_airspace', 'assembly_points', 'dem_sources', 'dem_tiles', 'ml_models',
   'factor_layers', 'factor_features', 'factor_grids',
 ];
 

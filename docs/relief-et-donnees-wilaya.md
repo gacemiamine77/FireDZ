@@ -1,4 +1,4 @@
-# Relief (MNT, pente, exposition) et données fournies par les wilayas – v0.16 / v0.17
+# Relief (MNT, pente, exposition) et données fournies par les wilayas – v0.16 à v0.18
 
 ## Principe : chaque wilaya est responsable des données de son territoire
 
@@ -26,6 +26,38 @@ Aucun MNT n'est téléchargé par la plateforme : seuls les rasters importés so
 - Si une wilaya fournit pente et exposition, elles sont utilisées telles quelles. Sinon elles sont calculées à partir de son MNT.
 - Ordre de préférence quand plusieurs rasters couvrent un point : ceux de la wilaya concernée, puis les plus fins, puis les plus récents ; les rasters nationaux complètent les zones non couvertes.
 - Le champ de vision des vigies n'utilise que les rasters `mnt`.
+
+## Où sont rangés les rasters (v0.18) : dans la base, en tuiles
+
+Sur Render, le disque du serveur est effacé à chaque redémarrage, et le moteur scientifique tourne sur une autre machine. Il ne pourrait donc pas lire un fichier déposé sur le disque de la plateforme. Les rasters sont donc rangés **dans la base PostgreSQL** (Neon), grâce à l'extension `postgis_raster`, que Neon propose.
+
+- **À l'import**, le moteur lit le GeoTIFF (dans n'importe quelle projection) et le reprojette en WGS84 à la même résolution (30 m pour un MNT à 30 m). Il le découpe ensuite en tuiles de 256 × 256 pixels, stockées en entiers 16 bits :
+  - altitude en décimètres : la précision de 0,1 m évite un bruit de pente ;
+  - pente en centièmes de degré ;
+  - exposition en dixièmes de degré.
+
+  Aucun fichier n'est conservé sur le serveur.
+- **Au calcul**, la plateforme envoie au moteur seulement les tuiles utiles : 30 km autour d'un feu, les cellules d'une wilaya, ou le rayon d'un poste de vigie. Le moteur reconstitue un fichier temporaire, effacé après le calcul. Un cache de 64 Mo en mémoire évite de relire la base pour des calculs rapprochés.
+- **Pente et exposition sont facultatives** : elles sont recalculées à partir du MNT. Importer le MNT seul divise la place occupée par trois.
+- **Quota** : paramètre `stockage_rasters.quota_mo`, 300 Mo par défaut. Au-delà, l'import est refusé avec un message explicite. Raison : l'offre gratuite de Neon donne 1 Go pour toute la base, et au-delà les écritures échouent, alertes comprises. L'écran Référentiels affiche la place utilisée par les rasters et par la base entière.
+- **Sauvegardes et restaurations** : elles incluent les tuiles (vérifié par un test).
+- **Rasters importés avant la v0.18** : ils restent lus sur le disque s'il existe encore. Sur Render, ils sont à réimporter ; l'écran les signale.
+
+Mesures sur la machine de développement, avec un MNT SYNTHÉTIQUE de la taille d'une wilaya (1 820 × 1 820 pixels à 30 m, UTM 31N, environ 3 000 km²) :
+
+| Étape | Résultat |
+|---|---|
+| Import (reprojection, tuiles, écriture en base) | 1,2 s ; 64 tuiles ; 6,9 Mo dans la base |
+| Facteur « Pente » sur les cellules de la wilaya | 0,9 s |
+| Tuiles à 30 km autour d'un feu | 0,1 s (0,015 s depuis le cache) ; 9 Mo transmis au moteur |
+
+Ordre de grandeur : de 5 à 20 Mo par wilaya selon sa surface, soit environ 0,7 Go pour l'ensemble des wilayas du Nord en MNT seul. Avec l'offre gratuite de Neon, cela convient pour les essais sur plusieurs wilayas. Pour un déploiement national, il faudra une offre payante de la base ou un stockage objet (S3, Cloudflare R2…).
+
+Non vérifié :
+- sur Neon et Render eux-mêmes (réseau inaccessible depuis l'environnement de développement) ;
+- avec un vrai MNT de wilaya.
+
+À surveiller sur Render : le temps de transfert des tuiles entre la plateforme et le moteur, et la mémoire du moteur en offre gratuite (512 Mo).
 
 ## Où le relief est utilisé
 

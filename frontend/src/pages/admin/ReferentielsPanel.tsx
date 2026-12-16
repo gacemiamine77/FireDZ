@@ -50,7 +50,7 @@ export default function ReferentielsPanel() {
         </Card>
       )}
       {(can('referentiels.manage') || can('referentiels.wilaya')) && <ImportForm onDone={s.reload} />}
-      {(can('referentiels.manage') || can('referentiels.wilaya')) && x && <DemForm dems={x.mnt} onDone={s.reload} />}
+      {(can('referentiels.manage') || can('referentiels.wilaya')) && x && <DemForm dems={x.mnt} usage={x.stockage_rasters} onDone={s.reload} />}
       {x?.imports?.length > 0 && (
         <Card title="Imports récents">
           <table className="w-full text-sm"><tbody>
@@ -200,7 +200,7 @@ function ImportForm({ onDone }: { onDone: () => void }) {
   );
 }
 
-function DemForm({ dems, onDone }: { dems: any[]; onDone: () => void }) {
+function DemForm({ dems, usage, onDone }: { dems: any[]; usage?: { rasters_mo: number; base_mo: number; quota_mo: number }; onDone: () => void }) {
   const { can, user } = useAuth();
   const national = can('referentiels.manage');
   const [file, setFile] = useState<File | null>(null);
@@ -217,7 +217,15 @@ function DemForm({ dems, onDone }: { dems: any[]; onDone: () => void }) {
   const go = async (fn: () => Promise<any>) => { setBusy(true); setErr(null); try { setRep(await fn()); onDone(); } catch (e) { setErr(e); } finally { setBusy(false); } };
   return (
     <Card title="Relief : MNT, pente, exposition – et champ de vision des postes de vigie">
-      <p className="mb-2 text-xs text-gray-600">Chaque wilaya importe SES rasters GeoTIFF (MNT, pente, exposition), aucune donnée n'est téléchargée par la plateforme.
+      {usage && <div className="mb-2 rounded bg-gray-50 p-2 text-xs">
+        <div className="flex justify-between"><span>Rasters rangés dans la base : <b>{usage.rasters_mo} Mo</b> sur un quota de {usage.quota_mo} Mo</span>
+          <span className="text-gray-500">base entière : {usage.base_mo} Mo</span></div>
+        <div className="mt-1 h-1.5 rounded bg-gray-200"><div className={cx('h-1.5 rounded', usage.rasters_mo / usage.quota_mo > 0.8 ? 'bg-amber-600' : 'bg-forest-700')}
+          style={{ width: `${Math.min(100, (usage.rasters_mo / usage.quota_mo) * 100)}%` }} /></div>
+        <div className="mt-1 text-gray-500">Les rasters sont découpés en tuiles et rangés dans la base de données (rien n'est perdu au redémarrage du serveur).
+          Un MNT à 30 m d'une wilaya occupe de l'ordre de 5 à 20 Mo. Importer de préférence le MNT seul : pente et exposition en sont recalculées.</div>
+      </div>}
+      <p className="mb-2 text-xs text-gray-600">Chaque wilaya importe SES rasters GeoTIFF (MNT ; pente et exposition facultatives), aucune donnée n'est téléchargée par la plateforme.
         Ils servent à la propagation (pente et exposition par cellule), aux facteurs d'éclosion (altitude, pente, exposition) et à la priorisation de la prévention.
         Si une wilaya fournit pente et exposition, elles sont utilisées telles quelles ; sinon elles sont calculées à partir du MNT. Exposition attendue en degrés depuis le nord (0–360, valeur négative = plat).
         Les calculs se font wilaya par wilaya, avec les rasters de la wilaya concernée, puis les rasters nationaux éventuels pour les zones non couvertes.</p>
@@ -227,7 +235,7 @@ function DemForm({ dems, onDone }: { dems: any[]; onDone: () => void }) {
       <ErrorMsg error={err} />
       <div className="grid gap-2 md:grid-cols-4">
         <Field label="Type de raster"><select className={inputCls} value={kind} onChange={(e) => setKind(e.target.value as any)}>
-          <option value="mnt">MNT (altitude, m)</option><option value="pente">Pente</option><option value="exposition">Exposition (° depuis le nord)</option></select></Field>
+          <option value="mnt">MNT (altitude, m)</option><option value="pente">Pente (facultatif)</option><option value="exposition">Exposition, ° depuis le nord (facultatif)</option></select></Field>
         {kind === 'pente' && <Field label="Unité de la pente"><select className={inputCls} value={unite} onChange={(e) => setUnite(e.target.value as any)}>
           <option value="degres">degrés</option><option value="pourcent">pourcentage</option></select></Field>}
         <Field label="Wilaya" hint={national ? 'vide = raster national' : 'votre wilaya'}>
@@ -240,14 +248,17 @@ function DemForm({ dems, onDone }: { dems: any[]; onDone: () => void }) {
           if (kind === 'pente') fd.append('unite', unite); if (wil) fd.append('wilaya_code', wil);
           return api('/referentiels/mnt', { form: fd }); })}>{busy ? 'Import…' : 'Importer le raster'}</Button></div>
       </div>
-      {rep?.couverture_wilaya != null && <p className="mt-1 text-xs text-gray-600">Le raster couvre {rep.couverture_wilaya} % de la wilaya {rep.wilaya_code}.</p>}
+      {rep?.nb_tuiles != null && <p className="mt-1 text-xs text-gray-600">Raster rangé dans la base : {rep.nb_tuiles} tuiles, {rep.taille_mo} Mo, résolution {rep.resolution_m} m
+        (projection d'origine {rep.crs}){rep.couverture_wilaya != null ? ` ; couvre ${rep.couverture_wilaya} % de la wilaya ${rep.wilaya_code}` : ''}.</p>}
       {dems.length > 0 && (
         <table className="mt-3 w-full text-sm"><tbody>
           {dems.map((d) => (
             <tr key={d.id} className="border-b last:border-0"><td className="py-1">{d.nom}</td>
               <td className="text-xs">{({ mnt: 'MNT', pente: `pente (${d.unite === 'pourcent' ? '%' : '°'})`, exposition: 'exposition' } as any)[d.kind] ?? d.kind}</td>
               <td className="text-xs">{d.wilaya_code ? `${d.wilaya_code} – ${d.wilaya}` : 'national'}</td>
-              <td className="text-xs">{d.crs} · {d.resolution_m ? `${Number(d.resolution_m).toFixed(0)} m` : ''}</td><td className="text-xs">{d.source}</td>
+              <td className="text-xs">{d.crs_origine ?? d.crs} · {d.resolution_m ? `${Number(d.resolution_m).toFixed(0)} m` : ''}</td>
+              <td className="text-xs">{d.stockage === 'base' ? `en base, ${d.taille_mo} Mo` : <span className="text-amber-700" title="Importé avant la v0.18 : fichier sur le disque du serveur, perdu au redémarrage sur Render. Le réimporter.">fichier (à réimporter)</span>}</td>
+              <td className="text-xs">{d.source}</td>
               <td className="text-xs">{fmtDate(d.created_at)}</td><td>{(national || d.wilaya_code === user?.wilayaCode) &&
                 <Button size="sm" variant="ghost" onClick={() => go(() => api(`/referentiels/mnt/${d.id}`, { method: 'DELETE' }))}>Supprimer</Button>}</td></tr>
           ))}

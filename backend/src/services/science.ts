@@ -37,6 +37,27 @@ export async function science<T = any>(path: string, body?: unknown, timeoutMs =
   return data as T;
 }
 
+/** Envoi d'un fichier brut (ex. GeoTIFF) : corps binaire, paramètres dans l'URL, réponse JSON. */
+export async function scienceRaw<T = any>(path: string, data: Buffer, params: Record<string, string | undefined> = {}, timeoutMs = 600_000): Promise<T> {
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v != null) as [string, string][]).toString();
+  let res: Response;
+  try {
+    res = await fetch(`${SCIENCE_URL}${path}${qs ? `?${qs}` : ''}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', ...(process.env.SCIENCE_TOKEN ? { 'X-Science-Token': process.env.SCIENCE_TOKEN } : {}) },
+      body: new Blob([new Uint8Array(data)]),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e: any) {
+    throw new ScienceUnavailable(e?.cause?.code ?? e?.message ?? 'connexion impossible');
+  }
+  const text = await res.text();
+  let out: any = null;
+  try { out = text ? JSON.parse(text) : null; } catch { out = { detail: text.slice(0, 300) }; }
+  if (!res.ok) throw new HttpError(res.status >= 500 ? 502 : 422, typeof out?.detail === 'string' ? out.detail : JSON.stringify(out?.detail ?? out), out);
+  return out as T;
+}
+
 export async function scienceAvailable(timeoutMs = 3000) {
   return (await scienceProbe(timeoutMs)).ok;
 }

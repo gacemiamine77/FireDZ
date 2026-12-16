@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import traceback
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request
 from fastapi.responses import JSONResponse
 
 from fire_model_engine.engines import ENGINES, EMULATOR, UNAVAILABLE
@@ -87,11 +87,16 @@ def simulate(body: dict):
     rep = eng.validate_inputs(body)
     if not rep.ok:
         return JSONResponse(status_code=422, content={"detail": "Paramètres manquants", "missing": rep.missing, "warnings": rep.warnings})
+    from terrain.store import Materialized
+    t = body.get("terrain") or {}
     try:
-        eng.configure(body.get("params") or {})
-        res = eng.run_simulation(body)
-        res["modele"] = {"id": model_id, **eng.get_metadata().to_dict()}
-        return clean(res)
+        with Materialized(t.get("rasters")) as rasters:
+            if t.get("rasters"):
+                body = body | {"terrain": t | {"rasters": rasters}}
+            eng.configure(body.get("params") or {})
+            res = eng.run_simulation(body)
+            res["modele"] = {"id": model_id, **eng.get_metadata().to_dict()}
+            return clean(res)
     except ValueError as e:
         _err(e, 422)
     except Exception as e:  # noqa: BLE001
@@ -174,9 +179,30 @@ def terrain_inspect(body: dict):
         _err(e, 422)
 
 
+@app.post("/terrain/tiles")
+async def terrain_tiles(request: Request, kind: str = "mnt", unite: str | None = None):
+    """Import d'un raster : GeoTIFF brut dans le corps de la requête → tuiles WKB (base64) à ranger dans la base."""
+    from terrain.store import StoreError, prepare
+    data = await request.body()
+    if not data:
+        _err(ValueError("fichier vide"), 422)
+    try:
+        return prepare(data, kind, unite)
+    except StoreError as e:
+        _err(e, 422)
+
+
 @app.post("/terrain/viewshed")
 def terrain_viewshed(body: dict):
-    """body = { path, observers: [{id, lon, lat, radius_m, observer_height_m}], target_height_m, refraction_k }"""
+    """body = { path | tuiles, observers: [...], target_height_m, refraction_k }"""
+    from terrain.store import Materialized
+    if body.get("tuiles"):
+        with Materialized([{"kind": "mnt", "tuiles": body["tuiles"]}]) as srcs:
+            return _terrain_viewshed(body | {"path": srcs[0]["path"]})
+    return _terrain_viewshed(body)
+
+
+def _terrain_viewshed(body: dict):
     from terrain.viewshed import viewshed
     out = []
     for o in body.get("observers", []):
@@ -312,6 +338,16 @@ def factors_landcover(body: dict):
 
 @app.post("/factors/relief")
 def factors_relief(body: dict):
+    """Les rasters peuvent arriver en tuiles (stockage en base) : fichiers temporaires le temps du calcul."""
+    from terrain.store import Materialized, StoreError
+    try:
+        with Materialized(body.get("sources")) as srcs:
+            return _factors_relief(body | {"sources": srcs})
+    except StoreError as e:
+        _err(e, 422)
+
+
+def _factors_relief(body: dict):
     """Relief moyen par cellule à partir des rasters FOURNIS (MNT, pente, exposition), mosaïqués dans l'ordre donné.
     variable : altitude (m) | pente (°) | exposition_nord (cos de l'exposition, +1 = versant nord) | exposition_est (sin, +1 = est).
     Sous-échantillonnage d'environ 90 m dans chaque cellule ; la pente déduite d'un MNT est calculée à ce pas."""

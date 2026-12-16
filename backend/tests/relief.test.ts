@@ -139,8 +139,28 @@ describe('rasters de relief de la wilaya', () => {
       .field('kind', 'pente').attach('file', fs.readFileSync(tmp), 'pente.tif');
     expect(pente.status).toBe(400); // unité obligatoire
 
+    // quota : au-delà, import refusé avec un message explicite, rien n'est écrit
+    await pool.query(`UPDATE app_settings SET value = '{"quota_mo": 0.01}' WHERE key = 'stockage_rasters'`);
+    (await import('../src/services/settings')).invalidateSettings();
+    const n0 = (await pool.query(`SELECT count(*)::int n FROM dem_sources`)).rows[0].n;
+    const big = await request(app).post('/api/referentiels/mnt').set(auth('wilaya15')).field('kind', 'mnt').attach('file', fs.readFileSync(tmp), 'trop.tif');
+    expect(big.status).toBe(413);
+    expect(JSON.stringify(big.body)).toMatch(/quota/);
+    expect((await pool.query(`SELECT count(*)::int n FROM dem_sources`)).rows[0].n).toBe(n0);
+    await pool.query(`UPDATE app_settings SET value = '{"quota_mo": 300}' WHERE key = 'stockage_rasters'`);
+    (await import('../src/services/settings')).invalidateSettings();
+
     const list = await request(app).get('/api/referentiels').set(auth('wilaya15'));
-    expect(list.body.mnt.find((m: any) => m.wilaya_code === 15)).toMatchObject({ kind: 'mnt' });
+    expect(list.body.mnt.find((m: any) => m.wilaya_code === 15)).toMatchObject({ kind: 'mnt', stockage: 'base' });
+    expect(list.body.stockage_rasters.rasters_mo).toBeGreaterThan(0);
+    // rangé dans la base, aucun fichier conservé ; altitude retrouvée à 0,1 m près
+    const d = (await pool.query(`SELECT id, path, stockage, nb_tuiles, echelle FROM dem_sources WHERE id = $1`, [up.body.id])).rows[0];
+    expect(d).toMatchObject({ path: null, stockage: 'base', echelle: 0.1 });
+    expect((await pool.query(`SELECT count(*)::int n FROM dem_tiles WHERE dem_id = $1`, [d.id])).rows[0].n).toBe(d.nb_tuiles);
+    const v = (await pool.query(
+      `SELECT ST_Value(rast, ST_SetSRID(ST_MakePoint($2, $3), 4326)) * 0.1 z FROM dem_tiles WHERE dem_id = $1 AND ST_Intersects(rast, ST_SetSRID(ST_MakePoint($2, $3), 4326))`,
+      [d.id, fire.lon + 0.01, fire.lat + 0.01])).rows[0];
+    expect(Number(v.z)).toBeGreaterThan(0);
   });
 
   it('facteurs pente et exposition calculés avec les rasters de la wilaya', async () => {
@@ -179,7 +199,12 @@ describe('rasters de relief de la wilaya', () => {
     const b = await buildInputs(fire.id, req);
     expect((b.engineInputs.terrain as any).rasters.length).toBeGreaterThan(0);
     expect((b.engineInputs.terrain as any).rasters[0]).toMatchObject({ kind: 'mnt', wilaya: 15 });
-    expect(path.isAbsolute((b.engineInputs.terrain as any).rasters[0].path)).toBe(true);
+    // rasters rangés dans la base : seules les tuiles proches du feu sont transmises, aucun chemin de fichier
+    const rs = (b.engineInputs.terrain as any).rasters[0];
+    expect(rs.path).toBeUndefined();
+    expect(rs.tuiles.length).toBeGreaterThan(0);
+    const total = (await pool.query(`SELECT count(*)::int n FROM dem_tiles t JOIN dem_sources d ON d.id = t.dem_id WHERE d.nom = 'mnt_w15.tif'`)).rows[0].n;
+    expect(rs.tuiles.length).toBeLessThanOrEqual(total);
     expect(b.summary.relief).toMatch(/mnt_w15/);
     // le moteur lit le raster et applique la pente par cellule
     const { science: sci } = await import('../src/services/science');
@@ -193,6 +218,20 @@ describe('rasters de relief de la wilaya', () => {
     expect(b2.engineInputs.terrain).toMatchObject({ slope_pct: 10, source: 'saisie opérateur' });
   });
 
+  it('sauvegarde puis restauration : les tuiles reviennent à l\'identique', async () => {
+    if (!science) return;
+    const sig = async () => (await pool.query(`SELECT count(*)::int n, md5(string_agg(md5(ST_AsBinary(rast)), '' ORDER BY id)) h FROM dem_tiles`)).rows[0];
+    const before = await sig();
+    expect(before.n).toBeGreaterThan(0);
+    const { createBackup, restoreFile } = await import('../src/services/dataAdmin');
+    const adminId = (await pool.query(`SELECT id FROM users WHERE email = 'admin@demo.dz'`)).rows[0].id;
+    const bk: any = await createBackup(adminId, 'manuelle');
+    await pool.query(`DELETE FROM dem_tiles`);
+    const { config } = await import('../src/config');
+    await restoreFile(path.join(config.backupDir, bk.fichier ?? bk.file ?? bk.filename));
+    expect(await sig()).toEqual(before);
+  });
+
   it('suppression : seul le responsable de la wilaya (ou le national) peut retirer le raster', async () => {
     if (!science) return;
     const id = (await pool.query(`SELECT id FROM dem_sources WHERE wilaya_code = 15 LIMIT 1`)).rows[0].id;
@@ -200,6 +239,7 @@ describe('rasters de relief de la wilaya', () => {
     expect((await request(app).delete(`/api/referentiels/mnt/${id}`).set(auth('wilaya15'))).status).toBe(403);
     await pool.query(`UPDATE dem_sources SET wilaya_code = 15 WHERE id = $1`, [id]);
     expect((await request(app).delete(`/api/referentiels/mnt/${id}`).set(auth('wilaya15'))).status).toBeLessThan(300);
+    expect((await pool.query(`SELECT count(*)::int n FROM dem_tiles WHERE dem_id = $1`, [id])).rows[0].n).toBe(0); // tuiles supprimées avec le raster
   });
 });
 

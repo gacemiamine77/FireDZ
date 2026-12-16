@@ -1,4 +1,4 @@
-import path from 'node:path';
+import { bboxAround, rasterSources } from '../services/rasterStore';
 /**
  * Simulations de propagation : préparation des entrées depuis la base, exécution par le moteur Python,
  * stockage (table distincte des périmètres observés), comparaison multi-modèles.
@@ -121,11 +121,11 @@ export async function buildInputs(fireId: string, req: SimulationRequest) {
       WHERE ST_DWithin(geom::geography, ST_SetSRID(ST_MakePoint($1,$2),4326)::geography, 30000)`, [fire.lon, fire.lat]);
   const fz = await getSetting<any>('combustibles');
   // Relief fourni par les wilayas : rasters couvrant la zone (30 km autour du feu), ceux de la wilaya du feu d'abord, puis les plus fins
-  const reliefRasters = req.terrain ? [] : (await query(
-    `SELECT d.nom, d.path, d.kind, d.unite, d.wilaya_code wilaya FROM dem_sources d
+  const reliefRasters = req.terrain ? [] : await rasterSources(await query(
+    `SELECT d.id, d.nom, d.path, d.stockage, d.kind, d.unite, d.wilaya_code wilaya FROM dem_sources d
       WHERE d.active AND ST_Intersects(d.emprise, ST_Buffer(ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, 30000)::geometry)
       ORDER BY (d.wilaya_code IS NOT DISTINCT FROM $3) DESC, d.wilaya_code IS NULL, d.resolution_m ASC NULLS LAST, d.id DESC`,
-    [fire.lon, fire.lat, fire.wilaya_code ?? null])).map((r) => ({ ...r, path: path.resolve(r.path) }));
+    [fire.lon, fire.lat, fire.wilaya_code ?? null]), bboxAround(fire.lon, fire.lat, 30_000));
   const before = perims.filter((p) => new Date(p.observed_at) <= start);
   const after = perims.filter((p) => new Date(p.observed_at) > start);
   return {
