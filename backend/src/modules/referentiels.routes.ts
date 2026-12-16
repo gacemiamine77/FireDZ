@@ -17,7 +17,7 @@ import { one, query, tx } from '../database/pool';
 import { requireAnyPerm, requirePerm } from '../middleware/auth';
 import { dataScope, overlapWithWilaya, targetWilaya } from '../services/dataScope';
 import { markFactorsStale } from '../risk/factors';
-import { bboxAround, checkQuota, insertRaster, prepareRaster, rasterSources, rasterUsage, type Bbox } from '../services/rasterStore';
+import { bboxAround, depositRaster, dropDeposit, rasterSources, rasterUsage, storeRaster, type Bbox } from '../services/rasterStore';
 import { audit } from '../services/audit';
 import { science } from '../services/science';
 import { readFile } from './history.routes';
@@ -272,37 +272,47 @@ referentielsRouter.post('/mnt', requireAnyPerm('referentiels.manage', 'referenti
   if (!/\.(tif|tiff)$/i.test(req.file.originalname)) { cleanup(); throw new HttpError(400, 'Format attendu : GeoTIFF (.tif)'); }
   let scope, wilaya: number | null;
   try { scope = dataScope(req); wilaya = targetWilaya(scope, b.data.wilaya_code); } catch (e) { cleanup(); throw e; }
-  // Rangement DANS la base (tuiles PostGIS) : rien ne dépend du disque de l'hébergeur ni de la machine du moteur
-  let prep;
+  // Rangement DANS la base (tuiles PostGIS), par lots : mémoire bornée sur la plateforme ET sur le moteur
   const t0 = Date.now();
+  const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
   const label = `[relief] ${req.file.originalname} (${(req.file.size / 1e6).toFixed(1)} Mo, ${b.data.kind}, wilaya ${wilaya ?? 'nationale'}, ${req.user!.email})`;
   console.log(`${label} reçu, envoi au moteur scientifique`);
+  let plan;
   try {
-    prep = await prepareRaster(fs.readFileSync(req.file.path), b.data.kind, b.data.kind === 'pente' ? b.data.unite : undefined);
+    plan = await depositRaster(req.file.path);
   } catch (e: any) {
-    console.warn(`${label} refusé par le moteur après ${((Date.now() - t0) / 1000).toFixed(1)} s : ${e.message}`);
+    console.warn(`${label} refusé par le moteur après ${secs()} s : ${e.message}`);
     throw e;
   } finally {
     cleanup();
   }
-  console.log(`${label} préparé en ${((Date.now() - t0) / 1000).toFixed(1)} s : ${prep.tuiles.length} tuiles, ${(prep.octets / 1e6).toFixed(1)} Mo`);
-  const [w, s, e, n] = prep.bounds_4326;
-  const info: any = { crs: prep.crs_origine, bounds_4326: prep.bounds_4326, resolution_m: prep.resolution_m, nb_tuiles: prep.tuiles.length,
-    taille_mo: Math.round(prep.octets / 1e5) / 10, valeurs: { min: prep.min, max: prep.max } };
-  if (wilaya) {
-    const ov = await overlapWithWilaya(wilaya, [w, s, e, n]);
-    if (!ov.touche) throw new HttpError(400, `Le raster ne recouvre pas la wilaya ${wilaya} (emprise ${[w, s, e, n].map((x: number) => x.toFixed(3)).join(', ')}) : coordonnées ou projection à vérifier`);
-    info.couverture_wilaya = Math.round(ov.couvre * 1000) / 10;
+  console.log(`${label} déposé en ${secs()} s : ${plan.largeur} × ${plan.hauteur} px, ${plan.tuiles_max} tuiles au plus, ${plan.crs_origine}`);
+  try {
+    const [w, s, e, n] = plan.bounds_4326;
+    const info: any = { crs: plan.crs_origine, bounds_4326: plan.bounds_4326, resolution_m: plan.resolution_m, largeur: plan.largeur, hauteur: plan.hauteur };
+    if (wilaya) {
+      const ov = await overlapWithWilaya(wilaya, [w, s, e, n]);
+      if (!ov.touche) throw new HttpError(400, `Le raster ne recouvre pas la wilaya ${wilaya} (emprise ${[w, s, e, n].map((x: number) => x.toFixed(3)).join(', ')}) : coordonnées ou projection à vérifier`);
+      info.couverture_wilaya = Math.round(ov.couvre * 1000) / 10;
+    }
+    let lastLog = 0;
+    const r = await storeRaster({ nom: b.data.nom || req.file.originalname, kind: b.data.kind, unite: b.data.kind === 'pente' ? b.data.unite! : null, wilaya,
+      source: b.data.source || null, licence: b.data.licence || null, userId: req.user!.id }, plan, (done, total) => {
+      if (Date.now() - lastLog > 10_000) { lastLog = Date.now(); console.log(`${label} tuiles ${done}/${total} (${secs()} s)`); }
+    });
+    Object.assign(info, { nb_tuiles: r.nb_tuiles, taille_mo: Math.round(r.octets / 1e5) / 10, valeurs: r.valeurs });
+    // les facteurs de relief seront recalculés avec ce raster
+    await markFactorsStale(`source->>'type' = 'relief'`, [], wilaya);
+    info.occupation = await rasterUsage();
+    console.log(`${label} enregistré (id ${r.id}) en ${secs()} s : ${r.nb_tuiles} tuiles, ${info.taille_mo} Mo`);
+    await audit(req, 'referentiels.mnt', 'dem_sources', String(r.id), { ...info, kind: b.data.kind, wilaya });
+    res.status(201).json({ id: r.id, kind: b.data.kind, wilaya_code: wilaya, ...info });
+  } catch (e: any) {
+    console.warn(`${label} refusé après ${secs()} s : ${e.message}`);
+    throw e;
+  } finally {
+    void dropDeposit(plan.depot);
   }
-  await checkQuota(prep.octets);
-  const id = await insertRaster({ nom: b.data.nom || req.file.originalname, kind: b.data.kind, unite: b.data.kind === 'pente' ? b.data.unite! : null, wilaya,
-    source: b.data.source || null, licence: b.data.licence || null, userId: req.user!.id }, prep);
-  // les facteurs de relief seront recalculés avec ce raster
-  await markFactorsStale(`source->>'type' = 'relief'`, [], wilaya);
-  info.occupation = await rasterUsage();
-  console.log(`${label} enregistré (id ${id}) en ${((Date.now() - t0) / 1000).toFixed(1)} s`);
-  await audit(req, 'referentiels.mnt', 'dem_sources', String(id), { ...info, kind: b.data.kind, wilaya });
-  res.status(201).json({ id, kind: b.data.kind, wilaya_code: wilaya, ...info });
 }));
 
 /** Calcule le champ de vision de chaque poste de vigie couvert par un MNT actif. */

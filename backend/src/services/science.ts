@@ -28,36 +28,50 @@ export async function science<T = any>(path: string, body?: unknown, timeoutMs =
   } catch (e: any) {
     throw new ScienceUnavailable(e?.cause?.code ?? e?.message ?? 'connexion impossible');
   }
+  return parseResponse<T>(res);
+}
+
+/** Message lisible quand le moteur répond en erreur : une réponse 5xx VIDE signifie qu'il s'est arrêté en route. */
+function errorMessage(status: number, data: any) {
+  const detail = data?.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (Array.isArray(data?.missing)) return `Paramètres manquants : ${data.missing.join(', ')}`;
+  if (status >= 500 && (data == null || (typeof data === 'object' && !Object.keys(data).length)))
+    return `le moteur scientifique s'est interrompu sans réponse (code ${status}) : redémarrage ou manque de mémoire chez l'hébergeur – réessayer ; si cela se répète, consulter les journaux du service scientifique`;
+  return JSON.stringify(detail ?? data);
+}
+
+const tokenHeader = (): Record<string, string> => (process.env.SCIENCE_TOKEN ? { 'X-Science-Token': process.env.SCIENCE_TOKEN } : {});
+
+async function parseResponse<T>(res: Response): Promise<T> {
   const text = await res.text();
   let data: any = null;
-  try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text.slice(0, 300) }; }
-  if (!res.ok) {
-    const detail = data?.detail;
-    const msg = typeof detail === 'string' ? detail : Array.isArray(data?.missing) ? `Paramètres manquants : ${data.missing.join(', ')}` : JSON.stringify(detail ?? data);
-    throw new HttpError(res.status === 404 ? 404 : res.status >= 500 ? 502 : 422, msg, data);
-  }
+  try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300) }; }
+  if (!res.ok) throw new HttpError(res.status === 404 ? 404 : res.status >= 500 ? 502 : 422, errorMessage(res.status, data), data);
   return data as T;
 }
 
-/** Envoi d'un fichier brut (ex. GeoTIFF) : corps binaire, paramètres dans l'URL, réponse JSON. */
-export async function scienceRaw<T = any>(path: string, data: Buffer, params: Record<string, string | undefined> = {}, timeoutMs = 600_000): Promise<T> {
-  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v != null) as [string, string][]).toString();
+/** Envoi d'un fichier du disque, en flux (jamais entièrement en mémoire). */
+export async function scienceUploadFile<T = any>(path: string, filePath: string, timeoutMs = 900_000): Promise<T> {
+  const { createReadStream } = await import('node:fs');
+  const { Readable } = await import('node:stream');
   let res: Response;
   try {
-    res = await fetch(`${SCIENCE_URL}${path}${qs ? `?${qs}` : ''}`, {
+    res = await fetch(`${SCIENCE_URL}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream', ...(process.env.SCIENCE_TOKEN ? { 'X-Science-Token': process.env.SCIENCE_TOKEN } : {}) },
-      body: new Blob([new Uint8Array(data)]),
+      headers: { 'Content-Type': 'application/octet-stream', ...tokenHeader() },
+      body: Readable.toWeb(createReadStream(filePath)) as any,
+      duplex: 'half',
       signal: AbortSignal.timeout(timeoutMs),
-    });
+    } as RequestInit);
   } catch (e: any) {
     throw new ScienceUnavailable(e?.cause?.code ?? e?.message ?? 'connexion impossible');
   }
-  const text = await res.text();
-  let out: any = null;
-  try { out = text ? JSON.parse(text) : null; } catch { out = { detail: text.slice(0, 300) }; }
-  if (!res.ok) throw new HttpError(res.status >= 500 ? 502 : 422, typeof out?.detail === 'string' ? out.detail : JSON.stringify(out?.detail ?? out), out);
-  return out as T;
+  return parseResponse<T>(res);
+}
+
+export async function scienceDelete(path: string) {
+  try { await fetch(`${SCIENCE_URL}${path}`, { method: 'DELETE', headers: tokenHeader(), signal: AbortSignal.timeout(30_000) }); } catch { /* nettoyage au mieux */ }
 }
 
 export async function scienceAvailable(timeoutMs = 3000) {

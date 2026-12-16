@@ -12,18 +12,71 @@ import path from 'node:path';
 import { HttpError } from '../api/http';
 import { one, query, tx } from '../database/pool';
 import { getSetting } from './settings';
-import { scienceRaw } from './science';
+import { science, scienceDelete, scienceUploadFile } from './science';
 
 export type RasterKind = 'mnt' | 'pente' | 'exposition';
 export type Bbox = [number, number, number, number];
 
-export interface PreparedRaster {
-  tuiles: string[]; crs_origine: string; bounds_4326: Bbox; resolution_m: number; largeur: number; hauteur: number;
-  pixels_valides: number; octets: number; echelle: number; min: number; max: number;
+export interface RasterPlan {
+  depot: string; octets_fichier: number; crs_origine: string; bounds_4326: Bbox; resolution_m: number; largeur: number; hauteur: number;
+  transform: number[]; tuiles_max: number; tuiles_x: number; octets_max: number; nodata_source: number | null;
 }
+interface Batch { tuiles: { n: number; wkb: string }[]; suivant: number; fini: boolean; pixels_valides: number; pixels_hors_plage: number; min: number | null; max: number | null }
 
-export async function prepareRaster(data: Buffer, kind: RasterKind, unite?: string) {
-  return scienceRaw<PreparedRaster>('/terrain/tiles', data, { kind, unite }, 900_000);
+/** Étape 1 : le fichier est envoyé en flux au moteur, qui renvoie la grille cible (sans lire les pixels). */
+export async function depositRaster(filePath: string) {
+  return scienceUploadFile<RasterPlan>('/terrain/depot', filePath);
+}
+export async function dropDeposit(depot: string) { await scienceDelete(`/terrain/depot/${depot}`); }
+
+const BATCH = 32;
+
+/**
+ * Étape 2 : tuiles produites par lots par le moteur (mémoire bornée de part et d'autre) et insérées dans UNE transaction ;
+ * les contrôles (valeurs, quota) sont faits sur l'ensemble : en cas de refus, rien n'est enregistré.
+ */
+export async function storeRaster(meta: {
+  nom: string; kind: RasterKind; unite: string | null; wilaya: number | null; source: string | null; licence: string | null; userId: string;
+}, plan: RasterPlan, onProgress?: (done: number, total: number) => void) {
+  const before = await rasterUsage();
+  // refus immédiat d'un raster manifestement trop grand (même s'il était plein)
+  if (plan.octets_max / 1e6 > 3 * Math.max(0, before.quota_mo - before.rasters_mo)) {
+    throw new HttpError(413, `Raster trop volumineux : ${plan.largeur} × ${plan.hauteur} pixels (jusqu'à ${(plan.octets_max / 1e6).toFixed(0)} Mo une fois rangé) pour ${Math.max(0, before.quota_mo - before.rasters_mo).toFixed(0)} Mo encore disponibles sur le quota. `
+      + 'Découper le MNT à l\'emprise de la wilaya, ou relever le quota (paramètre « stockage_rasters ») si l\'offre de la base le permet.');
+  }
+  const [w, s, e, n] = plan.bounds_4326;
+  return tx(async (c) => {
+    const row = (await c.query(
+      `INSERT INTO dem_sources (nom, path, stockage, emprise, resolution_m, crs, crs_origine, source, licence, uploaded_by, kind, unite, wilaya_code, echelle)
+       VALUES ($1, NULL, 'base', ST_MakeEnvelope($2,$3,$4,$5,4326), $6, 'EPSG:4326', $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
+      [meta.nom, w, s, e, n, plan.resolution_m, plan.crs_origine, meta.source, meta.licence, meta.userId, meta.kind, meta.unite, meta.wilaya,
+       meta.kind === 'mnt' ? 0.1 : meta.kind === 'pente' ? 0.01 : 0.1])).rows[0];
+    let k = 0, octets = 0, tuiles = 0, valides = 0, hors = 0, vmin = Infinity, vmax = -Infinity;
+    for (;;) {
+      const b = await science<Batch>(`/terrain/depot/${plan.depot}/tuiles`, { plan, kind: meta.kind, unite: meta.unite, debut: k, nombre: BATCH }, 600_000);
+      if (b.tuiles.length) {
+        await c.query(`INSERT INTO dem_tiles (dem_id, rast) SELECT $1, ST_RastFromWKB(decode(t, 'base64')) FROM unnest($2::text[]) t`, [row.id, b.tuiles.map((t) => t.wkb)]);
+        for (const t of b.tuiles) octets += (t.wkb.length * 3) / 4;
+        tuiles += b.tuiles.length;
+      }
+      valides += b.pixels_valides; hors += b.pixels_hors_plage;
+      if (b.min != null) vmin = Math.min(vmin, b.min);
+      if (b.max != null) vmax = Math.max(vmax, b.max);
+      k = b.suivant;
+      onProgress?.(k, plan.tuiles_max);
+      if (before.rasters_mo + octets / 1e6 > before.quota_mo) {
+        throw new HttpError(413, `Place réservée aux rasters dépassée pendant l'import (${before.rasters_mo} Mo déjà utilisés, quota ${before.quota_mo} Mo) : rien n'a été enregistré. `
+          + 'Supprimer d\'anciens rasters (pente et exposition peuvent être recalculées à partir du MNT), découper le MNT à la wilaya, ou relever le quota si l\'offre de la base le permet.');
+      }
+      if (b.fini) break;
+    }
+    if (!valides) throw new HttpError(422, 'Aucune valeur valide dans le raster (vérifier la valeur « sans donnée » et la projection)');
+    if (meta.kind === 'mnt' && hors / (valides + hors) > 0.01) {
+      throw new HttpError(422, `${Math.round((hors / (valides + hors)) * 100)} % des altitudes hors de −500…3270 m : vérifier l'unité (mètres attendus) et la valeur « sans donnée » du fichier`);
+    }
+    await c.query(`UPDATE dem_sources SET octets = $2, nb_tuiles = $3, valeurs = $4 WHERE id = $1`, [row.id, Math.round(octets), tuiles, { min: vmin, max: vmax }]);
+    return { id: row.id as number, nb_tuiles: tuiles, octets: Math.round(octets), valeurs: { min: vmin, max: vmax }, pixels_hors_plage: hors };
+  });
 }
 
 /** Place occupée : rasters (tuiles) et base entière, en Mo ; quota réglable. */
@@ -31,34 +84,6 @@ export async function rasterUsage() {
   const st = await getSetting<{ quota_mo: number }>('stockage_rasters');
   const r = await one(`SELECT pg_total_relation_size('dem_tiles') t, pg_database_size(current_database()) d`);
   return { rasters_mo: Math.round(Number(r!.t) / 1e5) / 10, base_mo: Math.round(Number(r!.d) / 1e5) / 10, quota_mo: st.quota_mo };
-}
-
-/** Refuse l'import si le quota serait dépassé (estimation : taille brute des tuiles). */
-export async function checkQuota(octets: number) {
-  const u = await rasterUsage();
-  const apres = u.rasters_mo + octets / 1e6;
-  if (apres > u.quota_mo) {
-    throw new HttpError(413, `Place réservée aux rasters dépassée : ${u.rasters_mo} Mo utilisés + ${(octets / 1e6).toFixed(1)} Mo pour ce fichier > quota de ${u.quota_mo} Mo. `
-      + 'Supprimer d\'anciens rasters (pente et exposition peuvent être recalculées à partir du MNT), relever le quota (paramètre « stockage_rasters ») si l\'offre de la base le permet, ou passer à un stockage objet.');
-  }
-  return u;
-}
-
-export async function insertRaster(meta: {
-  nom: string; kind: RasterKind; unite: string | null; wilaya: number | null; source: string | null; licence: string | null; userId: string;
-}, p: PreparedRaster) {
-  const [w, s, e, n] = p.bounds_4326;
-  return tx(async (c) => {
-    const row = (await c.query(
-      `INSERT INTO dem_sources (nom, path, stockage, emprise, resolution_m, crs, crs_origine, source, licence, uploaded_by, kind, unite, wilaya_code, echelle, octets, nb_tuiles, valeurs)
-       VALUES ($1, NULL, 'base', ST_MakeEnvelope($2,$3,$4,$5,4326), $6, 'EPSG:4326', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id`,
-      [meta.nom, w, s, e, n, p.resolution_m, p.crs_origine, meta.source, meta.licence, meta.userId, meta.kind, meta.unite, meta.wilaya, p.echelle, p.octets, p.tuiles.length,
-       { min: p.min, max: p.max }])).rows[0];
-    for (let i = 0; i < p.tuiles.length; i += 50) {
-      await c.query(`INSERT INTO dem_tiles (dem_id, rast) SELECT $1, ST_RastFromWKB(decode(t, 'base64')) FROM unnest($2::text[]) t`, [row.id, p.tuiles.slice(i, i + 50)]);
-    }
-    return row.id as number;
-  });
 }
 
 // ------------------------------------------------------------------ lecture (avec cache LRU par tuile)

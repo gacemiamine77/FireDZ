@@ -5,6 +5,8 @@ Lancement : uvicorn service.app:app --port 8001   (depuis le dossier scientific/
 from __future__ import annotations
 
 import traceback
+import os
+os.environ.setdefault('GDAL_CACHEMAX', os.environ.get('FDZ_GDAL_CACHE_MB', '64'))  # mémoire bornée (hébergeurs à 512 Mo)
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request
 from fastapi.responses import JSONResponse
@@ -179,17 +181,52 @@ def terrain_inspect(body: dict):
         _err(e, 422)
 
 
-@app.post("/terrain/tiles")
-async def terrain_tiles(request: Request, kind: str = "mnt", unite: str | None = None):
-    """Import d'un raster : GeoTIFF brut dans le corps de la requête → tuiles WKB (base64) à ranger dans la base."""
-    from terrain.store import StoreError, prepare
-    data = await request.body()
-    if not data:
+@app.post("/terrain/depot")
+async def terrain_depot(request: Request):
+    """Import par morceaux, étape 1 : le GeoTIFF est écrit sur le disque temporaire du moteur, au fil de la réception
+    (sans le garder en mémoire), puis la grille cible est calculée à partir des seules métadonnées."""
+    import uuid
+    from terrain import store
+    store.purge_uploads()
+    os.makedirs(store.UPLOAD_DIR, exist_ok=True)
+    uid = uuid.uuid4().hex
+    p = store.upload_path(uid)
+    n = 0
+    with open(p, "wb") as f:
+        async for chunk in request.stream():
+            f.write(chunk)
+            n += len(chunk)
+    if n == 0:
+        os.remove(p)
         _err(ValueError("fichier vide"), 422)
     try:
-        return prepare(data, kind, unite)
-    except StoreError as e:
+        return {"depot": uid, "octets_fichier": n, **store.plan(p)}
+    except store.StoreError as e:
+        os.remove(p)
         _err(e, 422)
+
+
+@app.post("/terrain/depot/{depot}/tuiles")
+def terrain_depot_tuiles(depot: str, body: dict):
+    """Étape 2 (répétée) : un lot de tuiles. body = { plan, kind, unite, debut, nombre }"""
+    from terrain import store
+    try:
+        p = store.upload_path(depot)
+        if not os.path.exists(p):
+            raise store.StoreError("dépôt introuvable : le moteur a probablement redémarré pendant l'import, recommencer")
+        return store.tiles_batch(p, body["plan"], body.get("kind", "mnt"), body.get("unite"), int(body.get("debut", 0)), min(int(body.get("nombre", 32)), 128))
+    except store.StoreError as e:
+        _err(e, 422)
+
+
+@app.delete("/terrain/depot/{depot}")
+def terrain_depot_suppr(depot: str):
+    from terrain import store
+    try:
+        os.remove(store.upload_path(depot))
+    except (OSError, store.StoreError):
+        pass
+    return {"ok": True}
 
 
 @app.post("/terrain/viewshed")

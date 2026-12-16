@@ -147,6 +147,17 @@ describe('rasters de relief de la wilaya', () => {
     expect(big.status).toBe(413);
     expect(JSON.stringify(big.body)).toMatch(/quota/);
     expect((await pool.query(`SELECT count(*)::int n FROM dem_sources`)).rows[0].n).toBe(n0);
+    // refus EN COURS d'import (quota atteint entre deux lots) : transaction annulée, ni raster ni tuile
+    const { rasterUsage } = await import('../src/services/rasterStore');
+    const used = (await rasterUsage()).rasters_mo;
+    await pool.query(`UPDATE app_settings SET value = $1 WHERE key = 'stockage_rasters'`, [{ quota_mo: used + 0.5 }]);
+    (await import('../src/services/settings')).invalidateSettings();
+    const t0 = (await pool.query(`SELECT count(*)::int n FROM dem_tiles`)).rows[0].n;
+    const mid = await request(app).post('/api/referentiels/mnt').set(auth('wilaya15')).field('kind', 'mnt').attach('file', fs.readFileSync(tmp), 'presque.tif');
+    expect(mid.status).toBe(413);
+    expect(JSON.stringify(mid.body)).toMatch(/pendant l'import/);
+    expect((await pool.query(`SELECT count(*)::int n FROM dem_sources`)).rows[0].n).toBe(n0);
+    expect((await pool.query(`SELECT count(*)::int n FROM dem_tiles`)).rows[0].n).toBe(t0);
     await pool.query(`UPDATE app_settings SET value = '{"quota_mo": 300}' WHERE key = 'stockage_rasters'`);
     (await import('../src/services/settings')).invalidateSettings();
 

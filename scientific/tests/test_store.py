@@ -13,6 +13,30 @@ from terrain import store  # noqa: E402
 from fire_model_engine import terrain  # noqa: E402
 
 
+def prepare(data: bytes, kind: str, unite=None, tmp=None):
+    """Chemin réel de l'import : dépôt sur disque, plan, puis lots de tuiles."""
+    import tempfile
+    fd, p = tempfile.mkstemp(suffix=".tif")
+    os.write(fd, data)
+    os.close(fd)
+    try:
+        pl = store.plan(p)
+        tiles, k, vmin, vmax, hors, valid = [], 0, np.inf, -np.inf, 0, 0
+        while True:
+            b = store.tiles_batch(p, pl, kind, unite, k, 7)
+            tiles += [t["wkb"] for t in b["tuiles"]]
+            hors += b["pixels_hors_plage"]
+            valid += b["pixels_valides"]
+            if b["min"] is not None:
+                vmin, vmax = min(vmin, b["min"]), max(vmax, b["max"])
+            k = b["suivant"]
+            if b["fini"]:
+                break
+        return pl | {"tuiles": tiles, "min": vmin, "max": vmax, "hors": hors, "valides": valid}
+    finally:
+        os.remove(p)
+
+
 def _tif(arr, transform, crs, nodata=None, dtype="float32"):
     buf = io.BytesIO()
     with rasterio.MemoryFile() as mf:
@@ -38,7 +62,7 @@ def test_mnt_utm_reprojete_en_tuiles_puis_reconstitue(tmp_path):
     z = 200.0 + 0.10 * np.tile(xs, (n, 1))
     z[:5, :5] = -9999
     data = _tif(z, from_origin(x0, y0, 30, 30), "EPSG:32631", nodata=-9999)
-    r = store.prepare(data, "mnt")
+    r = prepare(data, "mnt")
     assert r["crs_origine"] == "EPSG:32631"
     assert 29 < r["resolution_m"] < 31
     assert len(r["tuiles"]) >= 4
@@ -66,7 +90,7 @@ def test_quantification_pente_exposition_et_controles():
 def test_materialise_et_nettoie(tmp_path):
     z = np.full((300, 300), 500.0)
     data = _tif(z, from_origin(4.0, 36.8, 0.00027, 0.00027), "EPSG:4326")
-    r = store.prepare(data, "mnt")
+    r = prepare(data, "mnt")
     with store.Materialized([{"kind": "mnt", "tuiles": r["tuiles"], "nom": "x"}, {"kind": "mnt", "path": "/autre.tif"}]) as srcs:
         p = srcs[0]["path"]
         assert os.path.exists(p) and "tuiles" not in srcs[0] and srcs[1]["path"] == "/autre.tif"
@@ -78,4 +102,38 @@ def test_materialise_et_nettoie(tmp_path):
 def test_sans_crs_refuse():
     data = _tif(np.ones((10, 10)), from_origin(0, 10, 1, 1), None)
     with pytest.raises(store.StoreError, match="CRS"):
-        store.prepare(data, "mnt")
+        prepare(data, "mnt")
+
+
+def test_valeurs_hors_plage_comptees():
+    z = np.full((300, 300), 400.0)
+    z[:30, :] = 9999  # 10 % de valeurs aberrantes
+    r = prepare(_tif(z, from_origin(4.0, 36.8, 0.00027, 0.00027), "EPSG:4326"), "mnt")
+    assert r["hors"] == 30 * 300 and r["valides"] == 270 * 300
+
+
+def test_memoire_bornee_sur_un_grand_mnt(tmp_path):
+    """Un MNT compressé de 6 000 × 6 000 px (≈ 36 M pixels) s'importe avec une mémoire bornée (offre gratuite : 512 Mo)."""
+    import subprocess
+    import sys
+    n = 6000
+    p = tmp_path / "grand.tif"
+    with rasterio.open(p, "w", driver="GTiff", width=n, height=n, count=1, dtype="int16", crs="EPSG:32631",
+                       transform=from_origin(450000, 4100000, 30, 30), nodata=-32768, compress="lzw", tiled=True) as ds:
+        for r0 in range(0, n, 500):
+            rows = np.arange(r0, r0 + 500)[:, None]
+            ds.write((200 + (rows + np.arange(n)[None, :]) % 1500).astype("int16"), 1, window=rasterio.windows.Window(0, r0, n, 500))
+    code = f"""
+import sys, resource; sys.path.insert(0, {repr(os.path.dirname(os.path.dirname(store.__file__)))})
+from terrain import store
+pl = store.plan({repr(str(p))}); k = 0; n = 0
+while True:
+    b = store.tiles_batch({repr(str(p))}, pl, 'mnt', None, k, 32); n += len(b['tuiles']); k = b['suivant']
+    if b['fini']: break
+hwm = [l for l in open('/proc/self/status') if l.startswith('VmHWM')][0].split()[1]
+print(n, int(hwm) // 1024)
+"""
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    tuiles, mo = int(out[0]), int(out[1])
+    assert tuiles > 500
+    assert mo < 250, f"mémoire maximale {mo} Mo"

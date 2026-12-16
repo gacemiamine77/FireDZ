@@ -62,62 +62,7 @@ def decode_wkb(b: bytes):
     return arr, ulx, uly, sx, sy, srid
 
 
-# ------------------------------------------------------------------ préparation à l'import
-def prepare(data: bytes, kind: str, unite: str | None = None, tile: int = TILE) -> dict:
-    """GeoTIFF (octets) → tuiles WKB (base64) en EPSG:4326, quantifiées en int16."""
-    import rasterio
-    from rasterio.io import MemoryFile
-    from rasterio.warp import Resampling, calculate_default_transform, reproject, transform_bounds
-
-    if kind not in SCALE:
-        raise StoreError(f"nature de raster inconnue : {kind}")
-    try:
-        mf = MemoryFile(data)
-        src = mf.open()
-    except Exception as e:  # noqa: BLE001
-        raise StoreError(f"fichier illisible (GeoTIFF attendu) : {e}") from e
-    with src:
-        if src.crs is None:
-            raise StoreError("raster sans système de coordonnées (CRS) : fichier GeoTIFF géoréférencé requis")
-        crs_src = src.crs.to_string()
-        b = transform_bounds(src.crs, "EPSG:4326", *src.bounds, densify_pts=21)
-        lat0 = (b[1] + b[3]) / 2
-        res_m = _res_m(src)
-        if src.crs.to_epsg() == 4326:
-            z = src.read(1, masked=True).astype("float64").filled(np.nan)
-            transform, w, h = src.transform, src.width, src.height
-        else:
-            # même résolution qu'à l'origine, exprimée en degrés (pixels « carrés au sol »)
-            rx = res_m / (111_320 * math.cos(math.radians(lat0)))
-            ry = res_m / 110_574
-            transform, w, h = calculate_default_transform(src.crs, "EPSG:4326", src.width, src.height, *src.bounds, resolution=(rx, ry))
-            z = np.full((h, w), np.nan)
-            nod = src.nodata
-            reproject(rasterio.band(src, 1), z, src_nodata=nod, dst_nodata=np.nan, dst_transform=transform, dst_crs="EPSG:4326",
-                      resampling=Resampling.nearest if kind == "exposition" else Resampling.bilinear)
-            if nod is not None:
-                z[z == nod] = np.nan
-
-    q = quantize(z, kind, unite)
-    sx, sy, ulx, uly = transform.a, transform.e, transform.c, transform.f
-    tiles = []
-    valid = int((q != NODATA).sum())
-    for r0 in range(0, h, tile):
-        for c0 in range(0, w, tile):
-            t = q[r0:r0 + tile, c0:c0 + tile]
-            if not (t != NODATA).any():
-                continue
-            tiles.append(base64.b64encode(encode_wkb(t, ulx + c0 * sx, uly + r0 * sy, sx, sy)).decode())
-    if not tiles:
-        raise StoreError("aucune valeur valide dans le raster")
-    vals = q[q != NODATA].astype(float) * SCALE[kind]
-    return {
-        "tuiles": tiles, "crs_origine": crs_src, "bounds_4326": [float(x) for x in b], "resolution_m": round(res_m, 2),
-        "largeur": w, "hauteur": h, "pixels_valides": valid, "octets": int(sum(len(t) * 3 // 4 for t in tiles)),
-        "echelle": SCALE[kind], "min": float(vals.min()), "max": float(vals.max()),
-    }
-
-
+# ------------------------------------------------------------------ quantification
 def quantize(z: np.ndarray, kind: str, unite: str | None) -> np.ndarray:
     z = np.asarray(z, dtype="float64")
     ok = np.isfinite(z)
@@ -146,6 +91,132 @@ def _res_m(ds) -> float:
         lat = (ds.bounds.top + ds.bounds.bottom) / 2
         return float((rx * 111_320 * math.cos(math.radians(lat)) + ry * 110_574) / 2)
     return float((rx + ry) / 2)
+
+
+# ------------------------------------------------------------------ import par morceaux (mémoire bornée)
+# Le fichier reçu est écrit sur le disque temporaire du moteur ; la grille cible (WGS84) est calculée à partir des
+# seules métadonnées ; les tuiles sont ensuite produites par lots, chacune lue à travers une reprojection « virtuelle »
+# (WarpedVRT) : la mémoire utilisée ne dépend que de la taille d'une tuile, pas de celle du MNT.
+UPLOAD_DIR = os.path.join(tempfile.gettempdir(), "fdz_rasters")
+# Cache de blocs de GDAL : par défaut 5 % de la mémoire de la MACHINE (pas celle du conteneur) – sur un hébergeur
+# à 512 Mo, il peut à lui seul dépasser la limite. Plafonné ici (Mo), réglable par la variable d'environnement.
+GDAL_CACHE_MB = int(os.environ.get("FDZ_GDAL_CACHE_MB", "64"))
+# GDAL lit ce réglage UNE fois, au premier accès au cache : il doit être fixé avant toute ouverture de raster.
+os.environ.setdefault("GDAL_CACHEMAX", str(GDAL_CACHE_MB))
+
+
+def upload_path(upload_id: str) -> str:
+    if not upload_id.isalnum():
+        raise StoreError("identifiant de dépôt invalide")
+    return os.path.join(UPLOAD_DIR, f"{upload_id}.tif")
+
+
+def purge_uploads(max_age_s: int = 7200):
+    import time
+    if not os.path.isdir(UPLOAD_DIR):
+        return
+    for f in os.listdir(UPLOAD_DIR):
+        p = os.path.join(UPLOAD_DIR, f)
+        try:
+            if time.time() - os.path.getmtime(p) > max_age_s:
+                os.remove(p)
+        except OSError:
+            pass
+
+
+def plan(path: str, tile: int = TILE) -> dict:
+    """Grille cible et nombre de tuiles, sans lire les pixels."""
+    import rasterio
+    from rasterio.warp import calculate_default_transform, transform_bounds
+    try:
+        src = rasterio.open(path)
+    except Exception as e:  # noqa: BLE001
+        raise StoreError(f"fichier illisible (GeoTIFF attendu) : {e}") from e
+    with src:
+        if src.crs is None:
+            raise StoreError("raster sans système de coordonnées (CRS) : fichier GeoTIFF géoréférencé requis")
+        if src.count < 1:
+            raise StoreError("raster sans bande")
+        b = transform_bounds(src.crs, "EPSG:4326", *src.bounds, densify_pts=21)
+        res_m = _res_m(src)
+        if src.crs.to_epsg() == 4326:
+            T, w, h = src.transform, src.width, src.height
+        else:
+            lat0 = (b[1] + b[3]) / 2
+            rx = res_m / (111_320 * math.cos(math.radians(lat0)))
+            ry = res_m / 110_574
+            T, w, h = calculate_default_transform(src.crs, "EPSG:4326", src.width, src.height, *src.bounds, resolution=(rx, ry))
+        nodata = src.nodata
+        crs = src.crs.to_string()
+    nx, ny = math.ceil(w / tile), math.ceil(h / tile)
+    return {
+        "crs_origine": crs, "bounds_4326": [float(x) for x in b], "resolution_m": round(res_m, 2), "largeur": int(w), "hauteur": int(h),
+        "transform": [T.a, T.b, T.c, T.d, T.e, T.f], "tuiles_max": nx * ny, "tuiles_x": nx, "octets_max": int(w) * int(h) * 2,
+        "nodata_source": None if nodata is None or (isinstance(nodata, float) and math.isnan(nodata)) else float(nodata),
+    }
+
+
+def tiles_batch(path: str, pl: dict, kind: str, unite: str | None, start: int, count: int, tile: int = TILE) -> dict:
+    """Tuiles n° start … start+count−1 (ordre ligne par ligne). Les tuiles entièrement vides sont omises."""
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.transform import Affine
+    from rasterio.vrt import WarpedVRT
+    from rasterio.windows import Window
+
+    if kind not in SCALE:
+        raise StoreError(f"nature de raster inconnue : {kind}")
+    with rasterio.Env(GDAL_CACHEMAX=GDAL_CACHE_MB):
+        return _tiles_batch(path, pl, kind, unite, start, count, tile)
+
+
+def _tiles_batch(path, pl, kind, unite, start, count, tile):
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.transform import Affine
+    from rasterio.vrt import WarpedVRT
+    from rasterio.windows import Window
+
+    T = Affine(*pl["transform"])
+    w, h, nx = pl["largeur"], pl["hauteur"], pl["tuiles_x"]
+    out, valid, bad, vmin, vmax = [], 0, 0, math.inf, -math.inf
+    with rasterio.open(path) as src:
+        opts = dict(crs="EPSG:4326", transform=T, width=w, height=h, dtype="float32", nodata=np.nan,
+                    resampling=Resampling.nearest if kind == "exposition" else Resampling.bilinear)
+        if pl.get("nodata_source") is not None:
+            opts["src_nodata"] = pl["nodata_source"]
+        with WarpedVRT(src, **opts) as vrt:
+            for k in range(start, min(start + count, pl["tuiles_max"])):
+                r0, c0 = (k // nx) * tile, (k % nx) * tile
+                win = Window(c0, r0, min(tile, w - c0), min(tile, h - r0))
+                z = vrt.read(1, window=win).astype("float64")
+                if pl.get("nodata_source") is not None:
+                    z[z == pl["nodata_source"]] = np.nan
+                finite = np.isfinite(z)
+                q, nbad = _quantize_count(z, kind, unite)
+                bad += nbad
+                ok = q != NODATA
+                if not ok.any():
+                    continue
+                valid += int(ok.sum())
+                v = q[ok].astype(float) * SCALE[kind]
+                if kind == "exposition":
+                    v = v[v >= 0] if (v >= 0).any() else v
+                vmin, vmax = min(vmin, float(v.min())), max(vmax, float(v.max()))
+                out.append({"n": k, "wkb": base64.b64encode(encode_wkb(q, T.c + c0 * T.a, T.f + r0 * T.e, T.a, T.e)).decode()})
+                del z, finite
+    return {"tuiles": out, "suivant": min(start + count, pl["tuiles_max"]), "fini": start + count >= pl["tuiles_max"],
+            "pixels_valides": valid, "pixels_hors_plage": bad, "min": None if valid == 0 else vmin, "max": None if valid == 0 else vmax}
+
+
+def _quantize_count(z: np.ndarray, kind: str, unite: str | None):
+    """Comme quantize, mais compte les valeurs hors plage au lieu de refuser (décision prise sur l'ensemble du raster)."""
+    if kind == "mnt":
+        ok = np.isfinite(z)
+        bad = ok & ((z < -500) | (z > 3270))
+        zz = np.where(bad, np.nan, z)
+        return quantize(zz, kind, unite), int(bad.sum())
+    return quantize(z, kind, unite), 0
 
 
 # ------------------------------------------------------------------ reconstitution pour le calcul

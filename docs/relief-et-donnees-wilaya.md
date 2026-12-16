@@ -37,6 +37,9 @@ Sur Render, le disque du serveur est effacé à chaque redémarrage, et le moteu
   - exposition en dixièmes de degré.
 
   Aucun fichier n'est conservé sur le serveur.
+- **Import par morceaux (v0.18.2)** : le fichier est transmis en flux au moteur, qui l'écrit sur son disque temporaire. Le moteur calcule la grille cible à partir des seules métadonnées. Les tuiles sont ensuite produites par lots de 32, chacune lue à travers une reprojection virtuelle (WarpedVRT), puis insérées dans UNE transaction. En cas de refus (valeurs aberrantes, quota atteint en cours de route, moteur interrompu), rien n'est enregistré.
+  - La mémoire ne dépend plus de la taille du MNT. Exemple : 16 Mo compressés, 65 millions de pixels. En v0.18, l'import dépassait 2 Go de mémoire, ce qui faisait planter le moteur sur l'offre gratuite de Render (512 Mo) : erreur 502 sans message. En v0.18.2, il ajoute environ 75 Mo au moteur (334 Mo au maximum, dont 259 Mo au repos) et dure 13 s.
+  - Le cache de blocs de GDAL est plafonné à 64 Mo (variable `FDZ_GDAL_CACHE_MB`). Par défaut, il prendrait 5 % de la mémoire de la machine hôte, pas celle du conteneur.
 - **Au calcul**, la plateforme envoie au moteur seulement les tuiles utiles : 30 km autour d'un feu, les cellules d'une wilaya, ou le rayon d'un poste de vigie. Le moteur reconstitue un fichier temporaire, effacé après le calcul. Un cache de 64 Mo en mémoire évite de relire la base pour des calculs rapprochés.
 - **Pente et exposition sont facultatives** : elles sont recalculées à partir du MNT. Importer le MNT seul divise la place occupée par trois.
 - **Quota** : paramètre `stockage_rasters.quota_mo`, 300 Mo par défaut. Au-delà, l'import est refusé avec un message explicite. Raison : l'offre gratuite de Neon donne 1 Go pour toute la base, et au-delà les écritures échouent, alertes comprises. L'écran Référentiels affiche la place utilisée par les rasters et par la base entière.
