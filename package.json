@@ -1,6 +1,6 @@
 {
   "name": "fire-management-algeria",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "private": true,
   "description": "Plateforme nationale de surveillance, détection, alerte et simulation des incendies de forêt en Algérie",
   "workspaces": [

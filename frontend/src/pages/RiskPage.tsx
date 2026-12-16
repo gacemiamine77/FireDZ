@@ -39,7 +39,7 @@ export default function RiskPage() {
         <h1 className="text-lg font-semibold">Danger, susceptibilité et risque d'incendie</h1>
         {can('risk.manage') && (
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => run('fwi', () => api('/risk/fwi/compute', { body: { days: 7 } }), (r) => `FWI calculé pour ${r.length} jour(s) ; dernier : ${r[r.length - 1].calculees} station(s)`)}>{busy === 'fwi' ? 'Calcul…' : '1. Calculer le FWI (7 j)'}</Button>
+            <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => run('fwi', () => api('/risk/fwi/compute', { body: { days: 7 } }), (r) => `FWI calculé pour ${r.length} jour(s) ; aujourd'hui : ${r[r.length - 1].calculees} station(s)${r[r.length - 1].sans_observation.length ? `, ${r[r.length - 1].sans_observation.length} sans observation de midi (voir le diagnostic ci-dessous)` : ''}`)}>{busy === 'fwi' ? 'Calcul…' : '1. Calculer le FWI (7 j)'}</Button>
             <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => run('danger', () => api('/risk/danger/generate', { body: {} }), (r) => `Carte de danger n°${r.id} produite`)}>{busy === 'danger' ? 'Calcul…' : '2. Carte de danger'}</Button>
             <Button size="sm" variant="secondary" disabled={!!busy || !sim.data?.available} title={!sim.data?.available ? 'Moteur scientifique arrêté' : ''}
               onClick={() => run('train', () => api('/risk/susceptibility/train', { body: {} }), (r) => `4 algorithmes entraînés ; retenu : ${ALGO_LABEL[r.best]} (carte n°${r.mapId})`)}>{busy === 'train' ? 'Apprentissage…' : '3. Entraîner la susceptibilité'}</Button>
@@ -54,6 +54,8 @@ export default function RiskPage() {
       </div>
       <ErrorMsg error={err} />{msg && <div className="rounded bg-emerald-50 p-2 text-sm text-emerald-800">{msg}</div>}
       {!sim.data?.available && <div className="rounded bg-gray-100 p-2 text-xs text-gray-700">Moteur scientifique Python indisponible : apprentissage et simulations désactivés (les cartes de danger restent calculables). Démarrer avec <code>npm run science</code>.</div>}
+
+      <FwiDiagnostic refresh={msg} />
 
       <div className="grid gap-4 xl:grid-cols-2">
         <Card title={`Indice forêt-météo par station – ${fwi.data?.day ? String(fwi.data.day).slice(0, 10) : '—'}`}>
@@ -158,6 +160,41 @@ export default function RiskPage() {
         <p className="mt-2 text-[11px] text-gray-500">Validation : pour chaque incendie ayant plusieurs périmètres observés, prévision du périmètre suivant à partir du précédent. Le modèle hybride n'est calibré que sur les paires antérieures (pas de fuite). Sur données de démonstration, ces chiffres n'ont pas de valeur scientifique.</p>
       </Card>
     </div>
+  );
+}
+
+/** « Pourquoi pas de FWI ? » : ce qui manque, station par station. */
+function FwiDiagnostic({ refresh }: { refresh: string }) {
+  const [day, setDay] = useState('');
+  const d = useData(() => api('/risk/fwi/diagnostic', { params: day ? { day } : {} }), [day, refresh]);
+  const [open, setOpen] = useState(true);
+  const x = d.data;
+  const sans = x?.stations.filter((s: any) => s.fwi == null && s.statut !== 'hors_service') ?? [];
+  return (
+    <Card title={`Pourquoi pas de FWI ? Diagnostic par station${x ? ` – ${x.jour}` : ''}`} actions={<>
+      <input type="date" className={cx(inputCls, 'w-36 py-0.5 text-xs')} value={day} onChange={(e) => setDay(e.target.value)} />
+      <Button size="sm" variant="ghost" onClick={() => setOpen(!open)}>{open ? 'Replier' : 'Déplier'}</Button></>}>
+      <ErrorMsg error={d.error} />
+      {x && <>
+        <p className={cx('mb-2 text-xs', x.avec_fwi >= 3 ? 'text-green-800' : 'text-amber-800')}>
+          {x.avec_fwi} station(s) avec un FWI ce jour, {sans.length} sans. {x.carte}. Le FWI utilise l'observation la plus proche de midi local (11 h UTC, ± 3 h)
+          avec température, humidité et vent, et la pluie des 24 h précédentes. Le FWI PRÉVU part du FWI observé : une station qui ne reçoit que des prévisions (Open-Meteo) n'en a pas.</p>
+        {open && <div className="overflow-x-auto"><table className="w-full text-xs">
+          <thead><tr className="border-b text-left text-gray-500"><th className="py-1 pe-2">Station</th><th className="pe-2">Observation de midi</th><th className="pe-2">Pluie 24 h</th>
+            <th className="pe-2">FWI</th><th className="pe-2">Prévisions</th><th>Raison</th></tr></thead>
+          <tbody>{x.stations.map((s: any) => (
+            <tr key={s.code} className="border-b align-top last:border-0">
+              <td className="py-1 pe-2"><b className="font-mono">{s.code}</b> {s.nom}{s.wmo_id && <span className="ms-1 text-sky-700">OMM {s.wmo_id}</span>}<DemoTag show={s.is_demo} /></td>
+              <td className="pe-2">{s.midi ? <>{new Date(s.midi.a).toISOString().slice(11, 16)} UTC · {s.midi.temperature_c ?? '—'} °C · {s.midi.humidity_pct ?? '—'} % · {s.midi.wind_speed_kmh ?? '—'} km/h</>
+                : <span className="text-gray-400">aucune{s.derniere_observation ? ` (dernière ${fmtDate(s.derniere_observation)})` : ''}</span>}</td>
+              <td className="pe-2">{s.pluie_24h != null ? `${s.pluie_24h} mm` : <span className="text-gray-400">inconnue</span>}</td>
+              <td className="pe-2 font-semibold">{s.fwi ?? <span className="font-normal text-gray-400">—</span>}</td>
+              <td className="pe-2">{s.sources_prevision.length ? s.sources_prevision.join(', ') : '—'}{s.fwi_prevus ? ` · FWI prévu ${s.fwi_prevus} j` : ''}</td>
+              <td className={cx(s.fwi != null ? 'text-green-800' : 'text-amber-800')}>{s.raison}</td>
+            </tr>))}</tbody>
+        </table></div>}
+      </>}
+    </Card>
   );
 }
 

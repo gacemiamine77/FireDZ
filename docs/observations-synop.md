@@ -44,6 +44,19 @@ La plateforme range donc la pluie sur **une seule observation par jour, celle de
 
 Le FWI du jour utilise l'observation la plus proche de 11 UTC, c'est-à-dire midi en heure locale. Pour une station synoptique, c'est en général celle de 12 UTC (13 h locale), un écart d'une heure. La pluie retenue est celle de 06 UTC à 06 UTC, décalée de 5 h par rapport à la fenêtre théorique midi-midi. Ces deux approximations sont courantes en exploitation.
 
+## « Pourquoi pas de FWI ? » (v0.19.1)
+
+La page Danger, susceptibilité et risque montre, pour chaque station et pour un jour donné :
+- l'observation retenue pour midi, ou ce qui lui manque ;
+- la pluie des 24 h ;
+- le FWI ;
+- les prévisions reçues et le FWI prévu ;
+- la raison en clair.
+
+Une station qui ne reçoit que des prévisions (Open-Meteo) est signalée comme telle : le FWI demande des mesures.
+
+Quand aucune mesure de pluie n'existe sur les 24 h, le FWI reste calculé avec une pluie de 0. Il est alors **signalé** dans le diagnostic, dans les données du FWI (`inputs.pluie`) et dans les limites de la carte de danger : « pluie inconnue, comptée 0 – FWI possiblement surestimé ». Avant la v0.19.1, ce remplacement par 0 n'était indiqué nulle part.
+
 ## API
 
 - `GET /api/synop/etat` : réglages, état du connecteur, stations reliées et leur dernier message.

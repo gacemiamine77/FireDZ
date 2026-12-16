@@ -33,3 +33,25 @@ export async function overlapWithWilaya(w: number, bbox: [number, number, number
        FROM wilaya_territories t, ST_MakeEnvelope($2, $3, $4, $5, 4326) e WHERE t.code = $1`, [w, ...bbox]);
   return { couvre: Number(r?.couvre ?? 0), touche: !!r?.touche };
 }
+
+/**
+ * Wilaya d'un point pour l'AJOUT d'un moyen ou d'une station. Si les limites des wilayas sont chargées, un point à plus
+ * de 2 km de toute wilaya (en mer, à l'étranger, longitude de signe erroné) est hors territoire ; sans limites
+ * chargées, la wilaya la plus proche est retenue (approximation, comme ailleurs dans la plateforme).
+ */
+export async function wilayaOfPoint(lon: number, lat: number): Promise<{ code: number | null; approx: boolean }> {
+  const r = await one(
+    `WITH p AS (SELECT ST_SetSRID(ST_MakePoint($1, $2), 4326) g)
+     SELECT f.code, f.is_approx,
+            EXISTS (SELECT 1 FROM wilayas WHERE geom IS NOT NULL) limites,
+            (SELECT min(ST_Distance(w.geom::geography, p.g::geography)) FROM wilayas w WHERE w.geom IS NOT NULL AND ST_DWithin(w.geom::geography, p.g::geography, 2000)) proche
+       FROM p, fn_wilaya_for_point(p.g) f`, [lon, lat]);
+  if (!r) return { code: null, approx: true };
+  if (!r.is_approx) return { code: r.code, approx: false };
+  if (r.limites && r.proche == null) return { code: null, approx: true };
+  if (r.limites) {
+    const n = await one(`SELECT w.code FROM wilayas w WHERE w.geom IS NOT NULL ORDER BY w.geom <-> ST_SetSRID(ST_MakePoint($1, $2), 4326) LIMIT 1`, [lon, lat]);
+    return { code: n?.code ?? r.code, approx: true };
+  }
+  return { code: r.code, approx: true };
+}

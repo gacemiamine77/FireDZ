@@ -266,6 +266,11 @@ Source de facteur `{ "type": "theme", "theme": "routes" }` : toutes les couches 
 | POST | `/synop/recuperer` | `settings.manage` | récupération immédiate (Ogimet ou service compatible) |
 | POST | `/synop/import` | `observations.create` ou `imports.run` | `{ texte, annee, mois }` : bulletin « AAXX … = » ou lignes Ogimet |
 | PATCH | `/resources/stations/:id/omm` | `resources.manage` | `{ wmo_id }` (5 chiffres ou null) |
+| POST | `/synop/stations/import` | `resources.manage` ou `referentiels.manage` | fichier NOAA `isd-history.csv` ou export WMO OSCAR/Surface ; `appliquer` (sinon aperçu), `mettre_a_jour`, `pays`, `actif_depuis` (AAAAMMJJ) |
+| POST | `/resources/cameras` | `resources.manage` | création (v0.20) ; `stream_url` conservée, jamais renvoyée |
+| PATCH | `/resources/lookouts/:id/status`, `/resources/cameras/:id/status` | `resources.manage` | `{ status }` ; compte de wilaya : sa wilaya seulement |
+
+Création et modification des moyens (stations, postes de vigie, caméras) : un compte de wilaya ne travaille que dans sa wilaya ; un point hors du territoire national est refusé. Drones : permission `drones.manage`.
 
 ## Consignes et notifications (`/notices`)
 

@@ -99,7 +99,7 @@ export default function Layout() {
   const loc = useLocation();
   useEffect(() => { api('/demo/status').then((r) => setDemo(r.demoMode || Number(r.stations) > 0)).catch(() => {}); }, []);
   type NavItem = { to: string; key: I18nKey; icon: string };
-  const sections: { title?: I18nKey; items: NavItem[] }[] = [
+  const allSections: { title?: I18nKey; items: NavItem[] }[] = [
     { items: [{ to: '/', key: 'dashboard', icon: 'dashboard' }, { to: '/carte', key: 'map', icon: 'map' }] },
     { title: 'secPrevention', items: [{ to: '/prevention', key: 'prevention', icon: 'prevention' }, { to: '/risque', key: 'riskModels', icon: 'risk' }, { to: '/previsions', key: 'forecasts', icon: 'forecast' }, { to: '/eclosion', key: 'occurrence', icon: 'occurrence' }] },
     { title: 'secAlert', items: [{ to: '/alertes', key: 'alerts', icon: 'alerts' }, { to: '/satellites', key: 'satellites', icon: 'satellite' }] },
@@ -108,6 +108,8 @@ export default function Layout() {
     { title: 'secPopulation', items: [{ to: '/consignes', key: 'notices', icon: 'notices' }] },
     { items: [{ to: '/admin', key: 'admin', icon: 'admin' }] },
   ];
+  // le menu ne montre que les rubriques autorisées (le serveur filtre de toute façon les données)
+  const sections = allSections.map((sec) => ({ ...sec, items: sec.items.filter((n) => ROUTE_ACCESS[n.to]?.(can) ?? true) })).filter((sec) => sec.items.length > 0);
   return (
     <div className="flex h-screen overflow-hidden">
       <aside className={cx('flex shrink-0 flex-col bg-forest-900 text-forest-50 transition-all', collapsed ? 'w-16' : 'w-60')}>

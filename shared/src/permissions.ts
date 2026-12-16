@@ -32,6 +32,7 @@ export const PERMISSIONS = [
   'forecasts.manage',
   'data.reset',
   'referentiels.wilaya',
+  'drones.manage',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -44,7 +45,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'alerts.read', 'alerts.update_status', 'alerts.assign', 'missions.propose', 'missions.validate',
     'missions.record_result', 'fires.read', 'fires.manage', 'resources.read', 'resources.manage',
     'observations.create', 'reports.read_personal', 'audit.read', 'notices.create', 'notices.approve',
-    'simulations.run', 'history.edit', 'safety.manage', 'units.manage', 'deployment.propose', 'deployment.validate', 'forecasts.manage', 'referentiels.wilaya',
+    'simulations.run', 'history.edit', 'safety.manage', 'units.manage', 'deployment.propose', 'deployment.validate', 'forecasts.manage', 'referentiels.wilaya', 'drones.manage',
   ],
   operateur_centre: [
     'alerts.read', 'alerts.update_status', 'alerts.assign', 'missions.propose', 'missions.record_result',
@@ -52,8 +53,9 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'imports.run', 'demo.run', 'notices.create', 'simulations.run', 'safety.manage', 'deployment.propose', 'forecasts.manage',
   ],
   agent_forestier: ['alerts.read', 'fires.read', 'resources.read', 'observations.create', 'missions.record_result'],
+  // flotte de drones seulement (drones.manage) : ne crée ni stations, ni postes de vigie, ni caméras
   responsable_drones: [
-    'alerts.read', 'fires.read', 'resources.read', 'resources.manage', 'missions.propose', 'missions.validate',
+    'alerts.read', 'fires.read', 'resources.read', 'drones.manage', 'missions.propose', 'missions.validate',
     'missions.record_result', 'observations.create',
   ],
   observateur_vigie: ['alerts.read', 'resources.read', 'observations.create'],

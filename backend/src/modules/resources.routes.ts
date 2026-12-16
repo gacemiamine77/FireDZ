@@ -7,6 +7,7 @@ import { destinationPoint, lookoutLocationUncertaintyM, SOURCE_TYPES, STATION_TY
 import { ah, HttpError, parse } from '../api/http';
 import { one, query, tx } from '../database/pool';
 import { requirePerm } from '../middleware/auth';
+import { dataScope, wilayaOfPoint } from '../services/dataScope';
 import { audit } from '../services/audit';
 import { emit } from '../realtime/io';
 import { getSetting } from '../services/settings';
@@ -25,6 +26,29 @@ const memUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 
 const lon = z.coerce.number().min(-180).max(180);
 const lat = z.coerce.number().min(-90).max(90);
 const PT = (a: number, b: number) => `ST_SetSRID(ST_MakePoint($${a},$${b}),4326)`;
+
+/**
+ * Création d'un moyen (station, poste de vigie, caméra) : un compte de wilaya ne crée que dans SA wilaya ;
+ * un profil national partout. Renvoie la wilaya du point.
+ */
+async function assertPointInScope(req: any, lon: number, lat: number) {
+  const scope = dataScope(req);
+  const w = (await wilayaOfPoint(lon, lat)).code;
+  if (!scope.national && w !== scope.wilaya) {
+    throw new HttpError(403, w ? `Ce point est dans la wilaya ${w} : vous ne pouvez ajouter des moyens que dans votre wilaya (${scope.wilaya})`
+      : 'Ce point est hors du territoire national (coordonnées à vérifier : longitude négative à l\'ouest de Greenwich)');
+  }
+  if (scope.national && !w) throw new HttpError(400, 'Ce point est hors du territoire national (coordonnées à vérifier : longitude négative à l\'ouest de Greenwich)');
+  return w;
+}
+
+/** Modification d'un moyen existant : un compte de wilaya ne modifie que ceux de SA wilaya (les voisines restent visibles). */
+async function assertOwn(req: any, table: string, id: string) {
+  const scope = dataScope(req);
+  if (scope.national) return;
+  const r = await one(`SELECT wilaya_code FROM ${table} WHERE id::text = $1`, [id]);
+  if (r && r.wilaya_code !== scope.wilaya) throw new HttpError(403, `Moyen de la wilaya ${r.wilaya_code} : sa modification revient à cette wilaya (consultation seulement)`);
+}
 
 // ======================= Stations météorologiques =======================
 resourcesRouter.get(
@@ -57,6 +81,7 @@ resourcesRouter.post(
   requirePerm('resources.manage'),
   ah(async (req, res) => {
     const b = parse(stationSchema, req.body);
+    await assertPointInScope(req, b.lon, b.lat);
     const r = await one(
       `INSERT INTO weather_stations (code, nom, organisme, type, geom, wilaya_code, commune, altitude_m, acquisition_mode, wmo_id)
        VALUES ($1,$2,$3,$4,${PT(5, 6)},(SELECT code FROM fn_wilaya_for_point(${PT(5, 6)})),$7,$8,$9,$10) RETURNING id`,
@@ -73,6 +98,7 @@ resourcesRouter.patch(
   requirePerm('resources.manage'),
   ah(async (req, res) => {
     const { wmo_id } = parse(z.object({ wmo_id: z.string().regex(/^\d{5}$/, 'numéro OMM : 5 chiffres').nullable() }), req.body);
+    await assertOwn(req, 'weather_stations', req.params.id);
     await query('UPDATE weather_stations SET wmo_id = $2 WHERE id = $1', [req.params.id, wmo_id]).catch((e) => {
       if (e.code === '23505') throw new HttpError(409, `Le numéro OMM ${wmo_id} est déjà attribué à une autre station`);
       throw e;
@@ -87,6 +113,7 @@ resourcesRouter.patch(
   requirePerm('resources.manage'),
   ah(async (req, res) => {
     const { status } = parse(z.object({ status: z.enum(RESOURCE_STATUSES) }), req.body);
+    await assertOwn(req, 'weather_stations', req.params.id);
     await query('UPDATE weather_stations SET status = $2 WHERE id = $1', [req.params.id, status]);
     await audit(req, 'station.status', 'station', req.params.id, { status });
     res.json({ ok: true });
@@ -99,6 +126,8 @@ resourcesRouter.post(
   requirePerm('resources.manage'),
   ah(async (req, res) => {
     const b = parse(z.object({ lon, lat, comment: z.string().max(500).optional() }), req.body);
+    await assertOwn(req, 'weather_stations', req.params.id);
+    await assertPointInScope(req, b.lon, b.lat); // une station mobile ne quitte pas la wilaya de son gestionnaire
     await tx(async (c) => {
       const s = await one('SELECT type FROM weather_stations WHERE id = $1 FOR UPDATE', [req.params.id], c);
       if (!s) throw new HttpError(404, 'Station introuvable');
@@ -237,6 +266,8 @@ resourcesRouter.post(
       visibility_radius_km: z.coerce.number().positive().default(15), organisme: z.string().min(2),
       personnel: z.string().optional(), comm_means: z.string().optional(), commune: z.string().optional(),
     }), req.body);
+    await assertPointInScope(req, b.lon, b.lat);
+    if (await one('SELECT 1 FROM lookout_posts WHERE code = $1', [b.code])) throw new HttpError(409, `Le code « ${b.code} » existe déjà`);
     const r = await one(
       `INSERT INTO lookout_posts (code, nom, geom, wilaya_code, altitude_m, visibility_radius_km, organisme, personnel, comm_means, commune)
        VALUES ($1,$2,${PT(3, 4)},(SELECT code FROM fn_wilaya_for_point(${PT(3, 4)})),$5,$6,$7,$8,$9,$10) RETURNING id`,
@@ -291,6 +322,49 @@ resourcesRouter.get(
   }),
 );
 
+/** Création d'une caméra (métadonnées ; l'adresse du flux est conservée mais jamais renvoyée par les listes). */
+resourcesRouter.post(
+  '/cameras',
+  requirePerm('resources.manage'),
+  ah(async (req, res) => {
+    const b = parse(z.object({
+      code: z.string().trim().min(2).max(40).regex(/^[A-Za-z0-9_.-]+$/, 'Code : lettres, chiffres, tiret, point ou souligné uniquement'),
+      nom: z.string().min(2).max(200), camera_type: z.enum(['visible', 'thermique', 'bispectrale']), lon, lat,
+      azimuth_deg: z.coerce.number().min(0).max(360).default(0), fov_deg: z.coerce.number().min(1).max(360).default(60),
+      range_km: z.coerce.number().positive().max(100).default(10), resolution: z.string().max(60).optional(),
+      stream_protocol: z.enum(['rtsp', 'onvif', 'http_snapshot', 'autre']).optional(), stream_url: z.string().max(500).optional(),
+      organisme: z.string().min(2).max(200),
+    }), req.body);
+    const w = await assertPointInScope(req, b.lon, b.lat);
+    if (await one('SELECT 1 FROM cameras WHERE code = $1', [b.code])) throw new HttpError(409, `Le code « ${b.code} » existe déjà`);
+    const r = await one(
+      `INSERT INTO cameras (code, nom, camera_type, geom, azimuth_deg, fov_deg, range_km, resolution, stream_protocol, stream_url, organisme, wilaya_code)
+       VALUES ($1,$2,$3,${PT(4, 5)},$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+      [b.code, b.nom, b.camera_type, b.lon, b.lat, b.azimuth_deg, b.fov_deg, b.range_km, b.resolution ?? null, b.stream_protocol ?? null,
+       b.stream_url || null, b.organisme, w]);
+    const { stream_url: _hidden, ...logged } = b;
+    await audit(req, 'camera.create', 'camera', r!.id, { ...logged, flux_renseigne: !!b.stream_url });
+    emit('resource:update', { type: 'camera', id: r!.id });
+    res.status(201).json(r);
+  }),
+);
+
+/** État d'un poste de vigie ou d'une caméra (opérationnel, maintenance, hors service…). */
+resourcesRouter.patch(
+  '/:kind(lookouts|cameras)/:id/status',
+  requirePerm('resources.manage'),
+  ah(async (req, res) => {
+    const { status } = parse(z.object({ status: z.enum(RESOURCE_STATUSES) }), req.body);
+    const table = req.params.kind === 'lookouts' ? 'lookout_posts' : 'cameras';
+    await assertOwn(req, table, req.params.id);
+    const r = await one(`UPDATE ${table} SET status = $2 WHERE id = $1 RETURNING id`, [req.params.id, status]);
+    if (!r) throw new HttpError(404, 'Moyen introuvable');
+    await audit(req, `${req.params.kind === 'lookouts' ? 'lookout' : 'camera'}.status`, req.params.kind, req.params.id, { status });
+    emit('resource:update', { type: req.params.kind, id: req.params.id });
+    res.json({ ok: true });
+  }),
+);
+
 resourcesRouter.post(
   '/cameras/:id/detections',
   requirePerm('observations.create'),
@@ -340,7 +414,7 @@ resourcesRouter.get(
 /** Création d'un drone (inventaire). Position initiale = base. */
 resourcesRouter.post(
   '/drones',
-  requirePerm('resources.manage'),
+  requirePerm('drones.manage'),
   ah(async (req, res) => {
     const b = parse(z.object({
       code: z.string().trim().min(2).max(40).regex(/^[A-Za-z0-9_.-]+$/, 'Code : lettres, chiffres, tiret, point ou souligné uniquement'),
@@ -365,7 +439,7 @@ resourcesRouter.post(
 
 resourcesRouter.patch(
   '/drones/:id',
-  requirePerm('resources.manage'),
+  requirePerm('drones.manage'),
   ah(async (req, res) => {
     const b = parse(z.object({
       status: z.enum(RESOURCE_STATUSES).optional(), battery_pct: z.coerce.number().min(0).max(100).optional(),

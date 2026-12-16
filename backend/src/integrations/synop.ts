@@ -159,9 +159,12 @@ export function parseBulletin(text: string, year: number, month: number) {
 export interface SynopSettings { actif: boolean; url: string; intervalle_h: number; fenetre_h: number }
 
 /** Enregistre des messages : message brut, observation (contrôle qualité habituel), puis pluie 24 h à 06 UTC. */
-export async function ingestSynop(items: { station: string; at: Date; raw: string }[], provenance: string) {
+export async function ingestSynop(items: { station: string; at: Date; raw: string }[], provenance: string, wilayas: number[] | null = null) {
   const { insertWeather } = await import('../modules/resources.routes');
-  const stations = new Map((await query(`SELECT id, wmo_id FROM weather_stations WHERE wmo_id IS NOT NULL AND status <> 'hors_service'`)).map((s) => [s.wmo_id, s.id]));
+  // compte territorial : seules les stations de son territoire reçoivent des messages
+  const stations = new Map((await query(
+    `SELECT id, wmo_id FROM weather_stations WHERE wmo_id IS NOT NULL AND status <> 'hors_service' AND ($1::int[] IS NULL OR wilaya_code = ANY($1::int[]))`,
+    [wilayas])).map((s) => [s.wmo_id, s.id]));
   const rep = { messages: items.length, stations_connues: 0, nouvelles: 0, deja_recues: 0, nil_ou_illisibles: 0, inconnues: new Set<string>(), pluie_24h: 0, pluie_inconnue: [] as string[] };
   const touched = new Map<string, Set<string>>(); // station → jours (06 UTC) à recalculer
   for (const it of items) {

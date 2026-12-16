@@ -39,7 +39,8 @@ export async function computeFwiForDay(day: string, db: Db = pool) {
          rain_24h_mm=EXCLUDED.rain_24h_mm, ffmc=EXCLUDED.ffmc, dmc=EXCLUDED.dmc, dc=EXCLUDED.dc, isi=EXCLUDED.isi, bui=EXCLUDED.bui,
          fwi=EXCLUDED.fwi, startup=EXCLUDED.startup, obs_time=EXCLUDED.obs_time, inputs=EXCLUDED.inputs, computed_at=now()`,
       [s.id, day, obs.temperature_c, obs.humidity_pct, obs.wind_speed_kmh, rain!.r, r.ffmc, r.dmc, r.dc, r.isi, r.bui, r.fwi, !prev, obs.observed_at,
-       JSON.stringify({ heures_pluie: rain!.n, codes_veille: prev ?? 'démarrage (85/6/15)' }), s.is_demo], db);
+       JSON.stringify({ heures_pluie: rain!.n, codes_veille: prev ?? 'démarrage (85/6/15)',
+         ...(Number(rain!.n) === 0 ? { pluie: 'inconnue : aucune mesure de pluie sur les 24 h, comptée 0 (FWI possiblement surestimé)' } : {}) }), s.is_demo], db);
     out.calculees++;
   }
   return out;
@@ -85,7 +86,7 @@ export function idwGrid(st: { lon: number; lat: number; fwi: number }[], rmax = 
 /** Carte de danger : interpolation IDW (puissance 2, stations ≤ 150 km) du FWI du jour. */
 export async function generateDangerMap(day: string, userId: string | null) {
   const st = await query(
-    `SELECT s.code, ST_X(s.geom) lon, ST_Y(s.geom) lat, f.fwi, f.ffmc, f.startup, f.is_demo
+    `SELECT s.code, ST_X(s.geom) lon, ST_Y(s.geom) lat, f.fwi, f.ffmc, f.startup, f.is_demo, (f.inputs->>'heures_pluie')::int = 0 pluie_inconnue
        FROM fwi_daily f JOIN weather_stations s ON s.id = f.station_id WHERE f.day = $1`, [day]);
   if (st.length < 3) throw new Error(`FWI disponible pour ${st.length} station(s) le ${day} : au moins 3 sont nécessaires (calculer le FWI d'abord).`);
   const values = idwGrid(st);
@@ -99,11 +100,12 @@ export async function generateDangerMap(day: string, userId: string | null) {
       titre: `Danger météorologique d'incendie (FWI) – ${day}`,
       methode: 'FWI canadien (Van Wagner 1987) par station à 12 h locale, interpolation inverse de la distance (puissance 2, rayon 150 km)',
       resolution: `${NATIONAL_GRID.step}° (~5 km)`,
-      stations: st.map((s) => ({ code: s.code, fwi: Math.round(s.fwi * 10) / 10, demarrage: s.startup })),
+      stations: st.map((s) => ({ code: s.code, fwi: Math.round(s.fwi * 10) / 10, demarrage: s.startup, ...(s.pluie_inconnue ? { pluie_inconnue: true } : {}) })),
       limites: [
         'Seuils de classes européens (EFFIS) non calibrés pour l\'Algérie.',
         'Interpolation sans prise en compte du relief ; densité de stations faible hors du Tell.',
         st.some((s) => s.startup) ? 'Certaines stations utilisent des codes de démarrage (pas d\'historique la veille) : DMC et DC sous-estimés.' : null,
+        st.some((s) => s.pluie_inconnue) ? `Pluie des 24 h inconnue pour ${st.filter((s) => s.pluie_inconnue).map((s) => s.code).join(', ')} : comptée 0, FWI possiblement surestimé.` : null,
         'Masque terre/mer approximatif (limites officielles non importées).',
         isDemo ? 'Calculé à partir de données météo SYNTHÉTIQUES de démonstration.' : null,
       ].filter(Boolean),

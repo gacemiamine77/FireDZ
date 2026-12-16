@@ -121,6 +121,27 @@ describe('observations SYNOP de la station 60520', () => {
     expect(f.fwi).toBeGreaterThanOrEqual(0);
   });
 
+  it('diagnostic : FWI calculé, pluie inconnue signalée, station à prévisions seules expliquée', async () => {
+    const { computeFwiForDay } = await import('../src/risk/maps');
+    await computeFwiForDay('2026-11-17');
+    await computeFwiForDay('2026-11-18'); // pluie du 18 inconnue (aucun message de 00 UTC)
+    const om = await request(app).post('/api/resources/stations').set(auth()).send({ code: 'OM-TEST', nom: 'Point Open-Meteo', organisme: 'essai', type: 'locale', lat: 35.0, lon: -0.7 });
+    await pool.query(`INSERT INTO weather_forecasts (station_id, source, issued_at, valid_at, pas_h, temperature_c, humidity_pct, wind_speed_kmh, quality_flag)
+                      VALUES ($1, 'open_meteo', now(), now() + interval '5 hours', 1, 20, 40, 10, 'ok')`, [om.body.id]);
+    const d16 = await request(app).get('/api/risk/fwi/diagnostic').query({ day: '2026-11-16' }).set(auth());
+    const sba16 = d16.body.stations.find((x: any) => x.code === 'SBA-ONM');
+    expect(sba16).toMatchObject({ pluie_24h: 6, wmo_id: '60520' });
+    expect(sba16.raison).toMatch(/^FWI calculé/);
+    expect(sba16.raison).not.toMatch(/inconnue/);
+    const d18 = await request(app).get('/api/risk/fwi/diagnostic').query({ day: '2026-11-18' }).set(auth());
+    expect(d18.body.stations.find((x: any) => x.code === 'SBA-ONM').raison).toMatch(/pluie des 24 h inconnue, comptée 0/);
+    const o = d18.body.stations.find((x: any) => x.code === 'OM-TEST');
+    expect(o.fwi).toBeNull();
+    expect(o.raison).toMatch(/ne reçoit que des PRÉVISIONS/);
+    const f18 = (await pool.query(`SELECT inputs FROM fwi_daily WHERE station_id = $1 AND day = '2026-11-18'`, [sid])).rows[0];
+    expect(f18.inputs.pluie).toMatch(/inconnue/);
+  });
+
   it('messages datés dans le futur refusés (année ou mois erronés)', async () => {
     const r = await request(app).post('/api/synop/import').set(auth()).send({ texte: 'AAXX 16121\n60520 31470 72306 10190 20020=', annee: 2030, mois: 12 });
     expect(r.status).toBe(400);

@@ -78,12 +78,12 @@ function SynopCard() {
         </div>
         <div className="rounded border p-2">
           <div className="mb-1 font-semibold">Stations reliées ({x.stations.length})</div>
-          {x.stations.length === 0 && <p className="text-amber-700">Aucune station n'a de numéro OMM : renseigner « n° OMM » dans la liste des stations (ex. 60520).</p>}
+          {x.stations.length === 0 && <p className="text-amber-700">Aucune station n'a de numéro OMM{can('resources.manage') ? ' : renseigner « n° OMM » dans la liste des stations (ex. 60520)' : ''}.</p>}
           {x.stations.map((s: any) => <div key={s.id} className="border-t py-1"><b className="font-mono">{s.wmo_id}</b> {s.nom}
             <div className="text-gray-600">{s.dernier_message ? `dernier message ${fmtDate(s.dernier_message)} · ${s.messages_24h} en 24 h` : 'aucun message reçu'}</div>
             {s.dernier_brut && <div className="truncate font-mono text-[10px] text-gray-500" title={s.dernier_brut}>{s.dernier_brut}</div>}</div>)}
         </div>
-        {(can('observations.create') || can('imports.run')) && <div className="space-y-1 rounded border p-2">
+        {(can('imports.run') || can('resources.manage')) && <div className="space-y-1 rounded border p-2">
           <div className="font-semibold">Importer des messages</div>
           <p className="text-gray-600">Coller un bulletin (« AAXX 16121 » puis les messages terminés par « = ») ou des lignes Ogimet.</p>
           <textarea className={cx(inputCls, 'h-24 font-mono text-[11px]')} value={txt} onChange={(e) => setTxt(e.target.value)} placeholder={'AAXX 16121\n60520 31470 72306 10210 20020='} />
@@ -101,7 +101,51 @@ function SynopCard() {
         {msg.pluie_inconnue?.length > 0 && <div className="text-amber-800">Pluie 24 h inconnue : {msg.pluie_inconnue.join(' ; ')}</div>}
       </div>}
       {msg?.enregistre && <p className="mt-2 text-xs text-green-700">Réglages enregistrés.</p>}
+      {can('resources.manage') && <OfficialStations onDone={d.reload} />}
     </Card>
+  );
+}
+
+/** Stations ONM depuis une liste officielle (NOAA isd-history.csv ou export WMO OSCAR/Surface) : aperçu puis création. */
+function OfficialStations({ onDone }: { onDone: () => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [maj, setMaj] = useState(false);
+  const [rep, setRep] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  const send = async (appliquer: boolean) => {
+    setBusy(true); setErr(null);
+    const fd = new FormData(); fd.append('file', file!); fd.append('appliquer', String(appliquer)); fd.append('mettre_a_jour', String(maj));
+    try { const r = await api('/synop/stations/import', { form: fd }); setRep(r); if (appliquer) onDone(); } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  const ACT: Record<string, string> = { 'création': 'text-green-700', 'mise à jour': 'text-sky-700', 'existe déjà (inchangée)': 'text-gray-500' };
+  return (
+    <div className="mt-3 rounded border p-2 text-xs">
+      <div className="font-semibold">Ajouter les stations synoptiques depuis une liste officielle</div>
+      <p className="mt-1 text-gray-600">Fichier à télécharger vous-même : la liste des stations de la NOAA (<code>isd-history.csv</code>, domaine public, sur ncei.noaa.gov)
+        ou l'export CSV de WMO OSCAR/Surface (oscar.wmo.int). Seules les stations <b>algériennes</b> à numéro OMM, actives ces deux dernières années, sont retenues ;
+        chacune est créée avec son numéro OMM, ses coordonnées et son altitude, type « Fixe (ONM) ». Un compte de wilaya n'ajoute que celles de sa wilaya.
+        Les coordonnées publiées peuvent différer de quelques centaines de mètres de la position réelle : à faire valider par l'ONM.</p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <input type="file" accept=".csv,text/csv" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setRep(null); }} />
+        <label className="flex items-center gap-1"><input type="checkbox" checked={maj} onChange={(e) => setMaj(e.target.checked)} /> mettre à jour les stations déjà présentes</label>
+        <Button size="sm" variant="secondary" disabled={!file || busy} onClick={() => send(false)}>{busy ? 'Lecture…' : 'Aperçu'}</Button>
+        {rep?.apercu && (rep.resume.creations + rep.resume.mises_a_jour) > 0 && <Button size="sm" disabled={busy} onClick={() => send(true)}>Ajouter {rep.resume.creations} station(s){rep.resume.mises_a_jour ? `, mettre à jour ${rep.resume.mises_a_jour}` : ''}</Button>}
+      </div>
+      <ErrorMsg error={err} />
+      {rep && <div className="mt-2">
+        <p className={rep.apercu ? 'text-gray-700' : 'text-green-800'}>{rep.apercu ? 'Aperçu' : 'Enregistré'} ({rep.resume.format}) : {rep.resume.lues} station(s) retenue(s) ·
+          {' '}{rep.resume.creations} création(s) · {rep.resume.mises_a_jour} mise(s) à jour · {rep.resume.inchangees} déjà présente(s) · {rep.resume.hors_champ} hors de votre champ ·
+          écartées : {rep.resume.ignorees.pays} autre pays, {rep.resume.ignorees.inactives} inactive(s), {rep.resume.ignorees.sans_omm} sans numéro OMM, {rep.resume.ignorees.sans_coordonnees} sans coordonnées.</p>
+        <div className="mt-1 max-h-64 overflow-y-auto"><table className="w-full">
+          <thead><tr className="border-b text-left text-gray-500"><th className="py-0.5 pe-2">OMM</th><th className="pe-2">Nom</th><th className="pe-2">Lat.</th><th className="pe-2">Long.</th><th className="pe-2">Alt.</th><th className="pe-2">Wilaya</th><th>Action</th></tr></thead>
+          <tbody>{rep.lignes.map((l: any) => <tr key={l.wmo} className="border-b last:border-0">
+            <td className="py-0.5 pe-2 font-mono">{l.wmo}</td><td className="pe-2">{l.nom}</td><td className="pe-2 tabular-nums">{l.lat.toFixed(3)}</td><td className="pe-2 tabular-nums">{l.lon.toFixed(3)}</td>
+            <td className="pe-2">{l.altitude_m ?? '—'} m</td><td className="pe-2">{l.wilaya_code ?? '—'}</td>
+            <td className={ACT[l.action] ?? 'text-amber-700'}>{l.action}{l.existante?.ecart_m ? ` (écart ${l.existante.ecart_m} m)` : ''}</td></tr>)}</tbody>
+        </table></div>
+      </div>}
+    </div>
   );
 }
 
@@ -248,15 +292,67 @@ function CreateStation({ open, onClose, onDone }: { open: boolean; onClose: () =
   );
 }
 
+const STATUS_LABEL: Record<string, string> = { operationnel: 'opérationnel', disponible: 'disponible', en_mission: 'en mission', maintenance: 'maintenance', hors_service: 'hors service', hors_ligne: 'hors ligne' };
+function StatusSelect({ value, onChange }: { value: string; onChange: (s: string) => void }) {
+  return <select className={cx(inputCls, 'w-auto py-0.5 text-xs', STATUS_CLS[value])} value={value} onChange={(e) => onChange(e.target.value)}>
+    {['operationnel', 'maintenance', 'hors_service'].map((x) => <option key={x} value={x}>{STATUS_LABEL[x]}</option>)}</select>;
+}
+
+/** Formulaire de création d'un poste de vigie ou d'une caméra. Un compte de wilaya ne crée que dans sa wilaya (contrôlé par le serveur). */
+function NewResource({ kind, open, onClose, onDone }: { kind: 'lookouts' | 'cameras'; open: boolean; onClose: () => void; onDone: () => void }) {
+  const { user } = useAuth();
+  const [v, setV] = useState<any>(kind === 'cameras' ? { camera_type: 'thermique', azimuth_deg: 0, fov_deg: 60, range_km: 10 } : { visibility_radius_km: 15 });
+  const [err, setErr] = useState<unknown>(null);
+  const set = (k: string) => (e: any) => setV({ ...v, [k]: e.target.value });
+  const save = async () => {
+    setErr(null);
+    const body = { ...v, lat: Number(String(v.lat ?? '').replace(',', '.')), lon: Number(String(v.lon ?? '').replace(',', '.')) };
+    try { await api(`/resources/${kind}`, { body }); setV(kind === 'cameras' ? { camera_type: 'thermique', azimuth_deg: 0, fov_deg: 60, range_km: 10 } : { visibility_radius_km: 15 }); onDone(); } catch (e) { setErr(e); }
+  };
+  return (
+    <Modal open={open} title={kind === 'cameras' ? 'Nouvelle caméra' : 'Nouveau poste de vigie'} onClose={onClose}>
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="Code"><input className={inputCls} value={v.code ?? ''} onChange={set('code')} placeholder={kind === 'cameras' ? 'CAM-15-01' : 'VIG-15-01'} /></Field>
+        <Field label="Nom"><input className={inputCls} value={v.nom ?? ''} onChange={set('nom')} /></Field>
+        <Field label="Organisme"><input className={inputCls} value={v.organisme ?? ''} onChange={set('organisme')} placeholder="Conservation des forêts" /></Field>
+        {kind === 'cameras'
+          ? <Field label="Type"><select className={inputCls} value={v.camera_type} onChange={set('camera_type')}><option value="visible">Visible</option><option value="thermique">Thermique</option><option value="bispectrale">Bispectrale</option></select></Field>
+          : <Field label="Altitude (m)"><input className={inputCls} value={v.altitude_m ?? ''} onChange={set('altitude_m')} /></Field>}
+        <Field label="Latitude (degrés décimaux)"><input className={inputCls} value={v.lat ?? ''} onChange={set('lat')} placeholder="36.70" /></Field>
+        <Field label="Longitude (négative à l'ouest)"><input className={inputCls} value={v.lon ?? ''} onChange={set('lon')} placeholder="4.05" /></Field>
+        {kind === 'lookouts' ? <>
+          <Field label="Rayon de visibilité (km)"><input type="number" className={inputCls} value={v.visibility_radius_km} onChange={set('visibility_radius_km')} /></Field>
+          <Field label="Commune"><input className={inputCls} value={v.commune ?? ''} onChange={set('commune')} /></Field>
+          <Field label="Personnel"><input className={inputCls} value={v.personnel ?? ''} onChange={set('personnel')} placeholder="2 guetteurs, 8 h – 20 h" /></Field>
+          <Field label="Moyen de liaison"><input className={inputCls} value={v.comm_means ?? ''} onChange={set('comm_means')} placeholder="radio VHF, téléphone" /></Field>
+        </> : <>
+          <Field label="Orientation (° depuis le nord)"><input type="number" className={inputCls} value={v.azimuth_deg} onChange={set('azimuth_deg')} /></Field>
+          <Field label="Champ de vision (°)"><input type="number" className={inputCls} value={v.fov_deg} onChange={set('fov_deg')} /></Field>
+          <Field label="Portée (km)"><input type="number" className={inputCls} value={v.range_km} onChange={set('range_km')} /></Field>
+          <Field label="Résolution"><input className={inputCls} value={v.resolution ?? ''} onChange={set('resolution')} placeholder="640 × 512" /></Field>
+          <Field label="Protocole du flux"><select className={inputCls} value={v.stream_protocol ?? ''} onChange={set('stream_protocol')}><option value="">non raccordé</option><option value="rtsp">RTSP</option><option value="onvif">ONVIF</option><option value="http_snapshot">Image HTTP</option><option value="autre">autre</option></select></Field>
+          <Field label="Adresse du flux (confidentielle)" hint="Conservée, jamais affichée dans les listes"><input className={inputCls} value={v.stream_url ?? ''} onChange={set('stream_url')} /></Field>
+        </>}
+        {user?.wilayaCode && <p className="col-span-2 text-xs text-gray-500">Compte de wilaya : le point doit être situé dans votre wilaya ({user.wilayaCode}).</p>}
+        <div className="col-span-2"><ErrorMsg error={err} /></div>
+        <div className="col-span-2 flex justify-end"><Button onClick={save}>Créer</Button></div>
+      </div>
+    </Modal>
+  );
+}
+
 // ---------------- Vigies ----------------
 function Lookouts() {
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const nav = useNavigate();
   const list = useData(() => api('/resources/lookouts'), []);
   const [obs, setObs] = useState<any | null>(null);
+  const [create, setCreate] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
   return (
-    <Card title={`Postes de vigie (${list.data?.length ?? '…'})`}>
-      <ErrorMsg error={list.error} />
+    <Card title={`Postes de vigie (${list.data?.length ?? '…'})`} actions={can('resources.manage') ? <Button size="sm" onClick={() => setCreate(true)}>+ Nouveau poste de vigie</Button> : undefined}>
+      <ErrorMsg error={list.error || err} />
+      <NewResource kind="lookouts" open={create} onClose={() => setCreate(false)} onDone={() => { setCreate(false); list.reload(); }} />
       <table className="w-full text-sm">
         <thead><tr className="border-b"><Th>Code</Th><Th>Nom</Th><Th>Wilaya</Th><Th>Altitude</Th><Th>Rayon visibilité</Th><Th>Personnel / liaison</Th><Th>État</Th><Th>Dernière observation</Th><Th></Th></tr></thead>
         <tbody>
@@ -264,7 +360,8 @@ function Lookouts() {
             <tr key={l.id} className="border-b last:border-0 hover:bg-gray-50">
               <Td className="font-mono text-xs">{l.code} <DemoTag show={l.is_demo} /></Td><Td>{l.nom}</Td><Td className="text-xs">{l.wilaya}</Td>
               <Td className="text-xs">{l.altitude_m ?? '—'} m</Td><Td className="text-xs">{l.visibility_radius_km} km</Td>
-              <Td className="text-xs">{l.personnel}<div className="text-gray-500">{l.comm_means}</div></Td><Td><Status s={l.status} /></Td>
+              <Td className="text-xs">{l.personnel}<div className="text-gray-500">{l.comm_means}</div></Td>
+              <Td>{can('resources.manage') && (!user?.wilayaCode || l.wilaya_code === user.wilayaCode) ? <StatusSelect value={l.status} onChange={async (st) => { try { await api(`/resources/lookouts/${l.id}/status`, { method: 'PATCH', body: { status: st } }); list.reload(); } catch (e) { setErr(e); } }} /> : <Status s={l.status} />}</Td>
               <Td className="text-xs">{l.last_observation ? ago(l.last_observation) : '—'}</Td>
               <Td className="whitespace-nowrap">
                 <Button size="sm" variant="ghost" onClick={() => nav(`/carte?lon=${l.lon}&lat=${l.lat}&z=11`)}>Carte</Button>
@@ -313,15 +410,17 @@ function LookoutObs({ post, onClose }: { post: any; onClose: () => void }) {
 
 // ---------------- Caméras ----------------
 function Cameras() {
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const nav = useNavigate();
   const list = useData(() => api('/resources/cameras'), []);
   const [det, setDet] = useState<any | null>(null);
   const [v, setV] = useState({ detection_type: 'anomalie_thermique', azimuth_deg: '', distance_km: '', confidence: '0.8' });
   const [err, setErr] = useState<unknown>(null);
+  const [create, setCreate] = useState(false);
   return (
-    <Card title={`Caméras (${list.data?.length ?? '…'})`}>
-      <ErrorMsg error={list.error} />
+    <Card title={`Caméras (${list.data?.length ?? '…'})`} actions={can('resources.manage') ? <Button size="sm" onClick={() => setCreate(true)}>+ Nouvelle caméra</Button> : undefined}>
+      <ErrorMsg error={list.error || err} />
+      <NewResource kind="cameras" open={create} onClose={() => setCreate(false)} onDone={() => { setCreate(false); list.reload(); }} />
       <p className="mb-2 text-xs text-gray-500">Les flux vidéo (RTSP/ONVIF) ne sont pas encore raccordés : seules les métadonnées et les détections saisies ou issues d'un module IA externe sont gérées. Toute détection crée une alerte à vérifier, jamais un incendie confirmé.</p>
       <table className="w-full text-sm">
         <thead><tr className="border-b"><Th>Code</Th><Th>Nom</Th><Th>Type</Th><Th>Orientation / champ</Th><Th>Portée</Th><Th>Flux</Th><Th>État</Th><Th></Th></tr></thead>
@@ -330,7 +429,8 @@ function Cameras() {
             <tr key={c.id} className="border-b last:border-0 hover:bg-gray-50">
               <Td className="font-mono text-xs">{c.code} <DemoTag show={c.is_demo} /></Td><Td>{c.nom}<div className="text-xs text-gray-500">{c.wilaya}</div></Td><Td className="text-xs">{c.camera_type}</Td>
               <Td className="text-xs">{c.azimuth_deg}° / {c.fov_deg}°</Td><Td className="text-xs">{c.range_km} km</Td>
-              <Td className="text-xs">{c.stream_protocol ?? '—'} {c.stream_available ? '(disponible)' : '(non raccordé)'}</Td><Td><Status s={c.status} /></Td>
+              <Td className="text-xs">{c.stream_protocol ?? '—'} {c.stream_available ? '(disponible)' : '(non raccordé)'}</Td>
+              <Td>{can('resources.manage') && (!user?.wilayaCode || c.wilaya_code === user.wilayaCode) ? <StatusSelect value={c.status} onChange={async (st) => { try { await api(`/resources/cameras/${c.id}/status`, { method: 'PATCH', body: { status: st } }); list.reload(); } catch (e) { setErr(e); } }} /> : <Status s={c.status} />}</Td>
               <Td className="whitespace-nowrap"><Button size="sm" variant="ghost" onClick={() => nav(`/carte?lon=${c.lon}&lat=${c.lat}&z=11`)}>Carte</Button>
                 {can('observations.create') && <Button size="sm" onClick={() => { setDet(c); setV({ ...v, azimuth_deg: String(c.azimuth_deg) }); }}>Détection</Button>}</Td>
             </tr>
@@ -362,7 +462,7 @@ function Drones() {
   const [creating, setCreating] = useState(false);
   return (
     <div className="space-y-3">
-      <Card title={`Drones (${list.data?.length ?? '…'})`} actions={can('resources.manage') ? <Button size="sm" onClick={() => setCreating(true)}>+ Nouveau drone</Button> : undefined}>
+      <Card title={`Drones (${list.data?.length ?? '…'})`} actions={can('drones.manage') ? <Button size="sm" onClick={() => setCreating(true)}>+ Nouveau drone</Button> : undefined}>
         <ErrorMsg error={list.error || err} />
         <table className="w-full text-sm">
           <thead><tr className="border-b"><Th>Code</Th><Th>Modèle / organisme</Th><Th>Capteurs</Th><Th>Autonomie</Th><Th>Rayon</Th><Th>Batterie</Th><Th>État</Th><Th>Télépilote</Th><Th>Position / trajectoire</Th></tr></thead>
@@ -372,8 +472,8 @@ function Drones() {
                 <Td className="font-mono text-xs">{d.code} <DemoTag show={d.is_demo} /></Td>
                 <Td>{d.modele}<div className="text-xs text-gray-500">{d.organisme} · {d.wilaya}</div></Td>
                 <Td className="text-xs">visible{d.has_thermal_cam && ' + thermique'}</Td><Td className="text-xs">{d.endurance_min} min</Td><Td className="text-xs">{d.max_range_km} km</Td>
-                <Td>{can('resources.manage') ? <input type="number" min={0} max={100} defaultValue={d.battery_pct} className="w-16 rounded border px-1 text-xs" onBlur={(e) => Number(e.target.value) !== d.battery_pct && update(d.id, { battery_pct: Number(e.target.value) })} /> : `${d.battery_pct} %`}</Td>
-                <Td>{can('resources.manage') ? (
+                <Td>{can('drones.manage') ? <input type="number" min={0} max={100} defaultValue={d.battery_pct} className="w-16 rounded border px-1 text-xs" onBlur={(e) => Number(e.target.value) !== d.battery_pct && update(d.id, { battery_pct: Number(e.target.value) })} /> : `${d.battery_pct} %`}</Td>
+                <Td>{can('drones.manage') ? (
                   <select className="rounded border px-1 py-0.5 text-xs" value={d.status} onChange={(e) => update(d.id, { status: e.target.value })}>{RESOURCE_STATUSES.map((s) => <option key={s}>{s}</option>)}</select>
                 ) : <Status s={d.status} />}</Td>
                 <Td className="text-xs">{d.operator_name}</Td>
