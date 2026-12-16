@@ -30,6 +30,7 @@ export interface SatelliteFilterSettings {
 const DEFAULTS: Record<string, any> = {
   satellite_filter: { min_confidence: 0.3, alert_if_forest_within_m: 2000, alert_north_of_lat: 34.0 },
   stations: { offline_after_min: 180 },
+  observations_synop: { actif: false, url: 'https://www.ogimet.com/cgi-bin/getsynop', intervalle_h: 3, fenetre_h: 30 },
   meteo_previsions: {
     priorite_sources: ['manuel', 'onm', 'open_meteo', 'api'],
     horizon_jours: 3,

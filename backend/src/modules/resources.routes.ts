@@ -32,7 +32,7 @@ resourcesRouter.get(
   requirePerm('resources.read'),
   ah(async (_req, res) => {
     const rows = await query(
-      `SELECT s.id, s.code, s.nom, s.organisme, s.type, s.wilaya_code, w.nom_fr wilaya, s.commune, s.altitude_m, s.status,
+      `SELECT s.id, s.code, s.nom, s.organisme, s.type, s.wilaya_code, w.nom_fr wilaya, s.commune, s.altitude_m, s.status, s.wmo_id,
               s.last_seen_at, s.acquisition_mode, s.is_demo, ST_X(s.geom) lon, ST_Y(s.geom) lat,
               row_to_json(o) AS last_obs
          FROM weather_stations s LEFT JOIN wilayas w ON w.code = s.wilaya_code
@@ -48,6 +48,7 @@ resourcesRouter.get(
 const stationSchema = z.object({
   code: z.string().min(2).max(40), nom: z.string().min(2).max(200), organisme: z.string().min(2).max(200),
   type: z.enum(STATION_TYPES), lon, lat, commune: z.string().max(200).optional(), altitude_m: z.coerce.number().optional(),
+  wmo_id: z.string().regex(/^\d{5}$/, 'numéro OMM : 5 chiffres').optional().or(z.literal('').transform(() => undefined)),
   acquisition_mode: z.enum(['api', 'csv', 'excel', 'service_web', 'iot', 'saisie_manuelle', 'import_fichier']).default('saisie_manuelle'),
 });
 
@@ -57,13 +58,27 @@ resourcesRouter.post(
   ah(async (req, res) => {
     const b = parse(stationSchema, req.body);
     const r = await one(
-      `INSERT INTO weather_stations (code, nom, organisme, type, geom, wilaya_code, commune, altitude_m, acquisition_mode)
-       VALUES ($1,$2,$3,$4,${PT(5, 6)},(SELECT code FROM fn_wilaya_for_point(${PT(5, 6)})),$7,$8,$9) RETURNING id`,
-      [b.code, b.nom, b.organisme, b.type, b.lon, b.lat, b.commune ?? null, b.altitude_m ?? null, b.acquisition_mode],
+      `INSERT INTO weather_stations (code, nom, organisme, type, geom, wilaya_code, commune, altitude_m, acquisition_mode, wmo_id)
+       VALUES ($1,$2,$3,$4,${PT(5, 6)},(SELECT code FROM fn_wilaya_for_point(${PT(5, 6)})),$7,$8,$9,$10) RETURNING id`,
+      [b.code, b.nom, b.organisme, b.type, b.lon, b.lat, b.commune ?? null, b.altitude_m ?? null, b.acquisition_mode, b.wmo_id ?? null],
     );
     await query(`INSERT INTO station_positions (station_id, geom, moved_by, comment) VALUES ($1, ${PT(2, 3)}, $4, 'Position initiale')`, [r!.id, b.lon, b.lat, req.user!.id]);
     await audit(req, 'station.create', 'station', r!.id, b);
     res.status(201).json(r);
+  }),
+);
+
+resourcesRouter.patch(
+  '/stations/:id/omm',
+  requirePerm('resources.manage'),
+  ah(async (req, res) => {
+    const { wmo_id } = parse(z.object({ wmo_id: z.string().regex(/^\d{5}$/, 'numéro OMM : 5 chiffres').nullable() }), req.body);
+    await query('UPDATE weather_stations SET wmo_id = $2 WHERE id = $1', [req.params.id, wmo_id]).catch((e) => {
+      if (e.code === '23505') throw new HttpError(409, `Le numéro OMM ${wmo_id} est déjà attribué à une autre station`);
+      throw e;
+    });
+    await audit(req, 'station.wmo', 'station', req.params.id, { wmo_id });
+    res.json({ ok: true });
   }),
 );
 

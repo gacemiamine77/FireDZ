@@ -25,7 +25,7 @@ export function slotKey(d: Date, minutes: number) {
   return new Date(slot).toISOString();
 }
 
-async function connector(name: string, configured: boolean, fn: () => Promise<any>) {
+export async function connector(name: string, configured: boolean, fn: () => Promise<any>) {
   if (!configured) {
     await query(`INSERT INTO connector_status (name, configured) VALUES ($1,false)
                  ON CONFLICT (name) DO UPDATE SET configured=false, updated_at=now()`, [name]);
@@ -82,6 +82,16 @@ export async function runCycle(now = new Date(), force = false) {
     const open = await query(`SELECT id FROM alerts WHERE status IN ('nouvelle','attente_verification','en_verification') AND last_observed_at > now() - interval '48 hours'`);
     for (const a of open) { const notes = await tx((c) => recomputeAlert(a.id, c)); broadcastNotifications(notes); }
     return { status: 'ok', detail: { alertes: open.length } };
+  });
+  // Observations des stations synoptiques (messages SYNOP), avant le calcul du FWI
+  await step('observations_synop', async () => {
+    const st = await getSetting<any>('observations_synop');
+    const last = await one(`SELECT last_success_at FROM connector_status WHERE name = 'SYNOP'`);
+    if (st.actif && last?.last_success_at && now.getTime() - new Date(last.last_success_at).getTime() < st.intervalle_h * 3600_000 - 60_000) {
+      return { status: 'skipped', detail: `dernière récupération il y a moins de ${st.intervalle_h} h` };
+    }
+    const { fetchSynop } = await import('../integrations/synop');
+    return connector('SYNOP', !!st.actif, () => fetchSynop(now));
   });
   let newDanger = false;
   await step('fwi_journalier', async () => {

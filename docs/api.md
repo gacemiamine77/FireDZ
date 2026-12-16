@@ -257,6 +257,16 @@ Le résumé d'entrée d'une simulation (`inputs_summary.vent`) conserve la séri
 Source de facteur `{ "type": "theme", "theme": "routes" }` : toutes les couches de ce thème. Source relief : `variable` ∈ altitude, pente, exposition_nord, exposition_est.
 `GET /prevention/overview` renvoie `pente` (disponibilité) et `ponderations.poids_pente`.
 
+### Observations SYNOP (v0.19) – voir [observations-synop.md](observations-synop.md)
+
+| Méthode | Chemin | Droits | Rôle |
+|---|---|---|---|
+| GET | `/synop/etat` | `resources.read` | réglages, connecteur, stations reliées (numéro OMM) et dernier message |
+| PUT | `/synop/reglages` | `settings.manage` | `{ actif, url, intervalle_h, fenetre_h }` |
+| POST | `/synop/recuperer` | `settings.manage` | récupération immédiate (Ogimet ou service compatible) |
+| POST | `/synop/import` | `observations.create` ou `imports.run` | `{ texte, annee, mois }` : bulletin « AAXX … = » ou lignes Ogimet |
+| PATCH | `/resources/stations/:id/omm` | `resources.manage` | `{ wmo_id }` (5 chiffres ou null) |
+
 ## Consignes et notifications (`/notices`)
 
 | POST `/notices` | notices.create | `{ audience: public\|personnel, level, title, body, title_ar?, body_ar?, wilaya_code?, commune?, zone?, expires_at?, recommended_actions? }` – public ⇒ `attente_validation` |

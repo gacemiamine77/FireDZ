@@ -18,6 +18,7 @@ import { referentielsRouter } from './modules/referentiels.routes';
 import { populationRouter } from './modules/population.routes';
 import { apiKeysRouter, machineRouter, telemetryRouter } from './modules/telemetry.routes';
 import { forecastsRouter } from './modules/forecasts.routes';
+import { synopRouter } from './modules/synop.routes';
 import { fuelsRouter } from './modules/fuels.routes';
 import { occurrenceRouter } from './modules/occurrence.routes';
 import { publicRouter } from './modules/public.routes';
@@ -89,6 +90,7 @@ export function createApp() {
   app.use('/api/prevention', preventionRouter);
   app.use('/api/suivi', suiviRouter);
   app.use('/api/previsions', forecastsRouter);
+  app.use('/api/synop', synopRouter);
   app.use('/api/combustibles', fuelsRouter);
   app.use('/api/eclosion', occurrenceRouter);
   app.use('/api/simulations', simulationsRouter);

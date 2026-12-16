@@ -211,15 +211,17 @@ referentielsRouter.post('/import', requireAnyPerm('referentiels.manage', 'refere
           const typ = pick(v.props, undefined, ['type_station', 'type'])?.toLowerCase() ?? '';
           const stype = /mobile/.test(typ) ? 'mobile' : /onm|synop|fixe/.test(typ) || /onm/i.test(org) ? 'onm_fixe' : 'locale';
           const r = await c.query(
-            `INSERT INTO weather_stations (code, nom, organisme, type, geom, wilaya_code, altitude_m, acquisition_mode, source, import_id, is_demo)
+            `INSERT INTO weather_stations (code, nom, organisme, type, geom, wilaya_code, altitude_m, acquisition_mode, source, import_id, is_demo, wmo_id)
              VALUES ($1,$2,$3,$4::station_type, ${v.g.__centroid ? `ST_PointOnSurface(${geo('$5')})` : geo('$5')},
-                     (SELECT code FROM fn_wilaya_for_point(${v.g.__centroid ? `ST_PointOnSurface(${geo('$5')})` : geo('$5')})), $6, $7, $8, $9, false)
+                     (SELECT code FROM fn_wilaya_for_point(${v.g.__centroid ? `ST_PointOnSurface(${geo('$5')})` : geo('$5')})), $6, $7, $8, $9, false, $10)
              ON CONFLICT (code) DO UPDATE SET nom = EXCLUDED.nom, organisme = EXCLUDED.organisme, type = EXCLUDED.type, geom = EXCLUDED.geom,
+               wmo_id = COALESCE(EXCLUDED.wmo_id, weather_stations.wmo_id),
                wilaya_code = EXCLUDED.wilaya_code, altitude_m = COALESCE(EXCLUDED.altitude_m, weather_stations.altitude_m),
                acquisition_mode = EXCLUDED.acquisition_mode, source = EXCLUDED.source, import_id = EXCLUDED.import_id, is_demo = false
              RETURNING (xmax = 0) AS nouveau`,
             [v.code, v.nom, org, stype, gj, num(pick(v.props, undefined, ['altitude_m', 'altitude', 'alt', 'z'])),
-             pick(v.props, undefined, ['acquisition', 'acquisition_mode', 'mode']) ?? 'saisie_manuelle', src, importId]);
+             pick(v.props, undefined, ['acquisition', 'acquisition_mode', 'mode']) ?? 'saisie_manuelle', src, importId,
+             ((w) => (w && /^\d{5}$/.test(w) ? w : v.code && /^\d{5}$/.test(v.code) ? v.code : null))(pick(v.props, undefined, ['omm', 'wmo', 'wmo_id', 'numero_omm', 'indicatif_omm']))]);
           if (r.rows[0] && !r.rows[0].nouveau) { updated++; continue; }
         } else if (o.layer === 'sensitive') {
           await c.query(`INSERT INTO sensitive_sites (nom, categorie, geom, source, import_id, is_demo) VALUES ($1,$2,${geo('$3')},$4,$5,false)`,

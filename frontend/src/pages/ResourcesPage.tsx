@@ -25,13 +25,83 @@ export default function ResourcesPage() {
       <div className="flex flex-wrap gap-1 border-b">
         {TABS.map(([k, l]) => <button key={k} onClick={() => setTab(k)} className={cx('-mb-px border-b-2 px-3 py-2 text-sm', tab === k ? 'border-forest-700 font-semibold text-forest-800' : 'border-transparent text-gray-600 hover:text-gray-900')}>{l}</button>)}
       </div>
-      {tab === 'stations' && <Stations />}
+      {tab === 'stations' && <><Stations /><SynopCard /></>}
       {tab === 'lookouts' && <Lookouts />}
       {tab === 'cameras' && <Cameras />}
       {tab === 'drones' && <Drones />}
       {tab === 'satellite' && <Satellite />}
       {tab === 'lutte' && <UnitsPanel />}
     </div>
+  );
+}
+
+// ---------------- Observations SYNOP (réseau OMM) ----------------
+function SynopCard() {
+  const { can } = useAuth();
+  const d = useData(() => api('/synop/etat'), []);
+  const [v, setV] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<any>(null);
+  const [err, setErr] = useState<unknown>(null);
+  const [txt, setTxt] = useState('');
+  const now = new Date();
+  const [ym, setYm] = useState({ annee: now.getUTCFullYear(), mois: now.getUTCMonth() + 1 });
+  const x = d.data;
+  const reg = v ?? x?.reglages;
+  const run = async (fn: () => Promise<any>) => { setBusy(true); setErr(null); setMsg(null); try { setMsg(await fn()); d.reload(); } catch (e) { setErr(e); } finally { setBusy(false); } };
+  const c = x?.connecteur;
+  return (
+    <Card title="Observations SYNOP (stations synoptiques du réseau OMM)">
+      <p className="mb-2 text-xs text-gray-600">Les stations synoptiques (ex. ONM 60520 Sidi Bel Abbès) diffusent leurs MESURES toutes les 3 h dans le réseau de l'OMM.
+        Les messages sont décodés (température, humidité, vent, rafale, pluie) et enregistrés comme observations ; le message brut est conservé.
+        Une station est reliée à ses messages par son <b>numéro OMM</b>. La pluie des 24 h est rangée sur l'observation de 06 UTC (cumul 06 → 06 UTC) ; si un cumul manque, elle reste inconnue.</p>
+      <ErrorMsg error={err ?? d.error} />
+      {x && <div className="grid gap-3 text-xs md:grid-cols-3">
+        <div className="space-y-1 rounded border p-2">
+          <div className="font-semibold">Récupération automatique</div>
+          <div>{reg.actif ? <b className="text-green-700">Activée</b> : <b>Désactivée</b>}, toutes les {reg.intervalle_h} h, auprès de {(() => { try { return new URL(reg.url).host; } catch { return reg.url; } })()}</div>
+          {c?.last_success_at && <div className="text-gray-600">Dernière réussite : {fmtDate(c.last_success_at)}</div>}
+          {c?.last_error && (!c.last_success_at || c.last_error_at > c.last_success_at) && <div className="text-red-700">Dernière erreur ({fmtDate(c.last_error_at)}) : {c.last_error}</div>}
+          {can('settings.manage') && <>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={reg.actif} onChange={(e) => setV({ ...reg, actif: e.target.checked })} /> Récupérer automatiquement</label>
+            <Field label="Service"><input className={inputCls} value={reg.url} onChange={(e) => setV({ ...reg, url: e.target.value })} /></Field>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Toutes les (h)"><input type="number" min={1} max={24} className={inputCls} value={reg.intervalle_h} onChange={(e) => setV({ ...reg, intervalle_h: Number(e.target.value) })} /></Field>
+              <Field label="Reprise (h)"><input type="number" min={6} max={72} className={inputCls} value={reg.fenetre_h} onChange={(e) => setV({ ...reg, fenetre_h: Number(e.target.value) })} /></Field>
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" disabled={busy || !v} onClick={() => run(async () => { await api('/synop/reglages', { method: 'PUT', body: v }); setV(null); return { enregistre: true }; })}>Enregistrer</Button>
+              <Button size="sm" variant="secondary" disabled={busy} onClick={() => run(() => api('/synop/recuperer', { body: {} }))}>{busy ? 'Récupération…' : 'Récupérer maintenant'}</Button>
+            </div>
+            <p className="text-[10px] text-gray-500">Ogimet republie gratuitement les messages du réseau OMM ; usage modéré (une requête par bloc OMM à chaque récupération). Pour un service officiel : convention avec l'ONM.</p>
+          </>}
+        </div>
+        <div className="rounded border p-2">
+          <div className="mb-1 font-semibold">Stations reliées ({x.stations.length})</div>
+          {x.stations.length === 0 && <p className="text-amber-700">Aucune station n'a de numéro OMM : renseigner « n° OMM » dans la liste des stations (ex. 60520).</p>}
+          {x.stations.map((s: any) => <div key={s.id} className="border-t py-1"><b className="font-mono">{s.wmo_id}</b> {s.nom}
+            <div className="text-gray-600">{s.dernier_message ? `dernier message ${fmtDate(s.dernier_message)} · ${s.messages_24h} en 24 h` : 'aucun message reçu'}</div>
+            {s.dernier_brut && <div className="truncate font-mono text-[10px] text-gray-500" title={s.dernier_brut}>{s.dernier_brut}</div>}</div>)}
+        </div>
+        {(can('observations.create') || can('imports.run')) && <div className="space-y-1 rounded border p-2">
+          <div className="font-semibold">Importer des messages</div>
+          <p className="text-gray-600">Coller un bulletin (« AAXX 16121 » puis les messages terminés par « = ») ou des lignes Ogimet.</p>
+          <textarea className={cx(inputCls, 'h-24 font-mono text-[11px]')} value={txt} onChange={(e) => setTxt(e.target.value)} placeholder={'AAXX 16121\n60520 31470 72306 10210 20020='} />
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Année"><input type="number" className={inputCls} value={ym.annee} onChange={(e) => setYm({ ...ym, annee: Number(e.target.value) })} /></Field>
+            <Field label="Mois"><input type="number" min={1} max={12} className={inputCls} value={ym.mois} onChange={(e) => setYm({ ...ym, mois: Number(e.target.value) })} /></Field>
+          </div>
+          <Button size="sm" disabled={busy || txt.trim().length < 10} onClick={() => run(() => api('/synop/import', { body: { texte: txt, ...ym } }))}>Importer</Button>
+        </div>}
+      </div>}
+      {msg && !msg.enregistre && <div className="mt-2 rounded bg-green-50 p-2 text-xs text-green-900">
+        {msg.messages} message(s) : {msg.nouvelles} nouveau(x), {msg.deja_recues} déjà reçu(s){msg.nil_ou_illisibles ? `, ${msg.nil_ou_illisibles} vide(s) ou illisible(s)` : ''}
+        {msg.inconnues?.length ? ` · stations non enregistrées ignorées : ${msg.inconnues.slice(0, 8).join(', ')}${msg.inconnues.length > 8 ? '…' : ''}` : ''}
+        {` · pluie 24 h établie pour ${msg.pluie_24h} jour(s)`}
+        {msg.pluie_inconnue?.length > 0 && <div className="text-amber-800">Pluie 24 h inconnue : {msg.pluie_inconnue.join(' ; ')}</div>}
+      </div>}
+      {msg?.enregistre && <p className="mt-2 text-xs text-green-700">Réglages enregistrés.</p>}
+    </Card>
   );
 }
 
@@ -63,7 +133,13 @@ function Stations() {
           <tbody>
             {list.data?.map((s: any) => (
               <tr key={s.id} className="border-b last:border-0 hover:bg-gray-50">
-                <Td className="font-mono text-xs">{s.code} <DemoTag show={s.is_demo} /></Td>
+                <Td className="font-mono text-xs">{s.code} <DemoTag show={s.is_demo} />
+                  {s.wmo_id ? <div className="text-[10px] text-sky-700" title="Numéro OMM : observations SYNOP reliées">OMM {s.wmo_id}</div>
+                    : s.type === 'onm_fixe' && can('resources.manage') && <button className="block text-[10px] text-gray-500 underline" onClick={async () => {
+                      const v = window.prompt(`Numéro OMM (5 chiffres) de la station ${s.code} – ex. 60520 pour Sidi Bel Abbès`);
+                      if (!v) return;
+                      try { await api(`/resources/stations/${s.id}/omm`, { method: 'PATCH', body: { wmo_id: v.trim() } }); list.reload(); } catch (e) { setErr(e); }
+                    }}>+ n° OMM</button>}</Td>
                 <Td>{s.nom}<div className="text-xs text-gray-500">{s.organisme}</div></Td>
                 <Td className="text-xs">{{ onm_fixe: 'Fixe (ONM)', mobile: 'Mobile', locale: 'Locale' }[s.type as string]}<div className="text-gray-500">{s.acquisition_mode}</div></Td>
                 <Td className="text-xs">{s.wilaya}</Td>
@@ -163,6 +239,7 @@ function CreateStation({ open, onClose, onDone }: { open: boolean; onClose: () =
         <Field label="Latitude"><input className={inputCls} onChange={set('lat')} /></Field>
         <Field label="Longitude"><input className={inputCls} onChange={set('lon')} /></Field>
         <Field label="Altitude (m)"><input className={inputCls} onChange={set('altitude_m')} /></Field>
+        <Field label="Numéro OMM (facultatif)" hint="5 chiffres, ex. 60520 : relie la station à ses messages SYNOP"><input className={inputCls} maxLength={5} onChange={set('wmo_id')} /></Field>
         <Field label="Mode d'acquisition"><select className={inputCls} value={v.acquisition_mode} onChange={set('acquisition_mode')}>{['api', 'csv', 'excel', 'service_web', 'iot', 'saisie_manuelle', 'import_fichier'].map((m) => <option key={m}>{m}</option>)}</select></Field>
         <div className="col-span-2"><ErrorMsg error={err} /></div>
         <div className="col-span-2 flex justify-end"><Button onClick={async () => { try { await api('/resources/stations', { body: v }); onDone(); } catch (e) { setErr(e); } }}>Créer</Button></div>
