@@ -312,39 +312,63 @@ def factors_landcover(body: dict):
 
 @app.post("/factors/relief")
 def factors_relief(body: dict):
-    """Altitude moyenne ou pente moyenne (degrés) par cellule, à partir d'un MNT (4 × 4 échantillons par cellule)."""
+    """Relief moyen par cellule à partir des rasters FOURNIS (MNT, pente, exposition), mosaïqués dans l'ordre donné.
+    variable : altitude (m) | pente (°) | exposition_nord (cos de l'exposition, +1 = versant nord) | exposition_est (sin, +1 = est).
+    Sous-échantillonnage d'environ 90 m dans chaque cellule ; la pente déduite d'un MNT est calculée à ce pas."""
     import math
     import numpy as np
-    import rasterio
-    from pyproj import Transformer
+    from fire_model_engine import terrain
     g, cells, var = body["grid"], np.asarray(body["cellules"], dtype=int), body["variable"]
+    sources = body.get("sources") or ([{"kind": "mnt", "path": body["path"], "nom": "MNT"}] if body.get("path") else [])
+    if not sources:
+        _err(ValueError("Aucun raster de relief fourni"), 422)
+    k = int(min(24, max(4, math.ceil(g["step"] * 111320 / 90))))
     full = np.full(g["ncols"] * g["nrows"], np.nan)
-    try:
-        ds = rasterio.open(body["path"])
-    except Exception as e:  # noqa: BLE001
-        _err(ValueError(f"MNT illisible : {e}"), 422)
-    with ds:
-        tr = Transformer.from_crs("EPSG:4326", ds.crs, always_xy=True) if ds.crs and ds.crs.to_epsg() != 4326 else None
-        k = 4
-        for i in range(0, len(cells), 20000):
-            part = cells[i:i + 20000]
-            lon, lat = _subcell_mesh(g, part, k)
-            x, y = (tr.transform(lon.ravel(), lat.ravel()) if tr else (lon.ravel(), lat.ravel()))
-            z = np.array([v[0] for v in ds.sample(zip(x, y))], dtype=float).reshape(lon.shape)
-            if ds.nodata is not None:
-                z[z == ds.nodata] = np.nan
-            inside = (np.asarray(x).reshape(lon.shape) >= ds.bounds.left) & (np.asarray(x).reshape(lon.shape) <= ds.bounds.right) & \
-                     (np.asarray(y).reshape(lon.shape) >= ds.bounds.bottom) & (np.asarray(y).reshape(lon.shape) <= ds.bounds.top)
-            z[~inside] = np.nan
-            if var == "altitude":
-                full[part] = np.nanmean(np.where(np.isfinite(z), z, np.nan), axis=1)
+    warnings: list = []
+    used: list = []
+    for i in range(0, len(cells), max(1, 1_500_000 // (k * k))):
+        part = cells[i:i + max(1, 1_500_000 // (k * k))]
+        lon, lat = _subcell_mesh(g, part, k)
+        lon, lat = lon.reshape(len(part), k, k), lat.reshape(len(part), k, k)
+        if var == "altitude":
+            z, u = terrain.mosaic(sources, "mnt", lon, lat, warnings)
+            used += u
+            with np.errstate(all="ignore"):
+                full[part] = np.nanmean(z.reshape(len(part), -1), axis=1)
+            continue
+        dx = g["step"] / k * 111320.0 * np.cos(np.radians(lat[:, :1, :1]))
+        dy = g["step"] / k * 110574.0
+        slope, u1 = terrain.mosaic(sources, "pente", lon, lat, warnings)
+        aspect, u2 = terrain.mosaic(sources, "exposition", lon, lat, warnings)
+        used += u1 + u2
+        need = (~np.isfinite(slope)) | (~np.isfinite(aspect))
+        if need.any():
+            z, u3 = terrain.mosaic(sources, "mnt", lon, lat, warnings)
+            if np.isfinite(z).any():
+                used += u3
+                zz = np.where(np.isfinite(z), z, np.nanmean(z, axis=(1, 2), keepdims=True))
+                gr = np.gradient(zz, axis=1) / dy
+                gc = np.gradient(zz, axis=2) / dx
+                s2 = np.hypot(gc, -gr) * 100.0
+                a2 = (np.degrees(np.arctan2(-gc, gr)) + 360.0) % 360.0
+                s2[~np.isfinite(z)] = np.nan
+                a2[~np.isfinite(z)] = np.nan
+                slope = np.where(np.isfinite(slope), slope, s2)
+                aspect = np.where(np.isfinite(aspect), aspect, a2)
+        with np.errstate(all="ignore"):
+            if var == "pente":
+                full[part] = np.nanmean(np.degrees(np.arctan(slope / 100.0)).reshape(len(part), -1), axis=1)
             else:
-                zz = z.reshape(len(part), k, k)
-                dx = g["step"] / k * 111320.0 * math.cos(math.radians(36))
-                dy = g["step"] / k * 110574.0
-                gy, gx = np.gradient(zz, dy, dx, axis=(1, 2))
-                full[part] = np.degrees(np.arctan(np.nanmean(np.hypot(gx, gy), axis=(1, 2))))
-    return clean({"values": [None if not np.isfinite(v) else round(float(v), 3) for v in full]})
+                flat = (slope < 2) | (aspect < 0)
+                trig = np.cos(np.radians(aspect)) if var == "exposition_nord" else np.sin(np.radians(aspect))
+                trig = np.where(flat & np.isfinite(slope), 0.0, trig)
+                full[part] = np.nanmean(trig.reshape(len(part), -1), axis=1)
+    sources_used = {}
+    for x in used:
+        key = (x["nom"], x["kind"])
+        sources_used[key] = sources_used.get(key, 0) + x["cellules"]
+    return clean({"values": [None if not np.isfinite(v) else round(float(v), 4) for v in full], "avertissements": sorted(set(warnings)),
+                  "rasters": [{"nom": n, "kind": kd, "points": c} for (n, kd), c in sources_used.items()]})
 
 
 @app.post("/diagnostic")

@@ -1,3 +1,4 @@
+import path from 'node:path';
 /**
  * Simulations de propagation : préparation des entrées depuis la base, exécution par le moteur Python,
  * stockage (table distincte des périmètres observés), comparaison multi-modèles.
@@ -119,6 +120,12 @@ export async function buildInputs(fireId: string, req: SimulationRequest) {
             ST_AsGeoJSON(geom, 6)::json geometry FROM forest_massifs
       WHERE ST_DWithin(geom::geography, ST_SetSRID(ST_MakePoint($1,$2),4326)::geography, 30000)`, [fire.lon, fire.lat]);
   const fz = await getSetting<any>('combustibles');
+  // Relief fourni par les wilayas : rasters couvrant la zone (30 km autour du feu), ceux de la wilaya du feu d'abord, puis les plus fins
+  const reliefRasters = req.terrain ? [] : (await query(
+    `SELECT d.nom, d.path, d.kind, d.unite, d.wilaya_code wilaya FROM dem_sources d
+      WHERE d.active AND ST_Intersects(d.emprise, ST_Buffer(ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, 30000)::geometry)
+      ORDER BY (d.wilaya_code IS NOT DISTINCT FROM $3) DESC, d.wilaya_code IS NULL, d.resolution_m ASC NULLS LAST, d.id DESC`,
+    [fire.lon, fire.lat, fire.wilaya_code ?? null])).map((r) => ({ ...r, path: path.resolve(r.path) }));
   const before = perims.filter((p) => new Date(p.observed_at) <= start);
   const after = perims.filter((p) => new Date(p.observed_at) > start);
   return {
@@ -126,7 +133,7 @@ export async function buildInputs(fireId: string, req: SimulationRequest) {
     engineInputs: {
       start_time: start.toISOString(), horizons_min: req.horizons_min,
       ignition: initial ? null : { lon: fire.lon, lat: fire.lat }, initial_perimeter: initial,
-      weather, moisture: req.moisture, terrain: req.terrain ? { ...req.terrain, source: 'saisie opérateur' } : null,
+      weather, moisture: req.moisture, terrain: req.terrain ? { ...req.terrain, source: 'saisie opérateur' } : reliefRasters.length ? { rasters: reliefRasters } : null,
       fuels: { outside: fz.defaut_hors_donnees ?? 'A1', landcover: fz.occupation_sol?.actif ? {
         source: fz.occupation_sol.source, correspondance: fz.occupation_sol.correspondance, nom: fz.occupation_sol.nom, attribution: fz.occupation_sol.attribution,
       } : undefined, polygons: fuels.map((f) => ({ geometry: f.geometry, vegetation: f.vegetation, label: f.label, fuel: f.fuel ?? undefined, fuel_source: f.fuel_source ?? undefined })) },
@@ -139,6 +146,7 @@ export async function buildInputs(fireId: string, req: SimulationRequest) {
       depart: origin, heure_depart: start.toISOString(), station: st ? { code: st.code, nom: st.nom, distance_km: Math.round(st.km * 10) / 10, observee_a: st.observed_at } : null,
       ffmc: fwi?.ffmc ?? null, massifs: fuels.map((f) => `${f.label} (${f.fuel ? `${f.fuel}, modèle fourni par l'inventaire` : f.vegetation ?? '?'})`),
       perimetres_anterieurs: before.length, perimetres_posterieurs: after.length, vent,
+      relief: req.terrain ? 'pente uniforme saisie' : reliefRasters.length ? reliefRasters.map((r) => `${r.nom} (${r.kind})`).join(', ') : 'aucun raster : terrain plat',
       combustibles_hors_massifs: fz.occupation_sol?.actif ? `carte d'occupation du sol (${fz.occupation_sol.nom})` : `hypothèse ${fz.defaut_hors_donnees ?? 'A1'}`,
     },
   };

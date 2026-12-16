@@ -6,8 +6,10 @@ import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { ah, HttpError, parse } from '../api/http';
-import { one, query } from '../database/pool';
-import { requirePerm } from '../middleware/auth';
+import { one, query, tx } from '../database/pool';
+import { requireAnyPerm, requirePerm } from '../middleware/auth';
+import { dataScope, targetWilaya } from '../services/dataScope';
+import { scopeOf } from '../services/territory';
 import { emit } from '../realtime/io';
 import { audit } from '../services/audit';
 import { getSetting, invalidateSettings } from '../services/settings';
@@ -29,16 +31,18 @@ occurrenceRouter.get('/facteurs', requirePerm('alerts.read'), ah(async (_req, re
       `SELECT f.*, fg.stats, fg.computed_at, fl.nom AS couche FROM risk_factors f
          LEFT JOIN factor_grids fg ON fg.factor_id = f.id AND fg.grid_key = $1
          LEFT JOIN factor_layers fl ON fl.id = (f.source->>'layer_id')::int ORDER BY f.famille, f.id`, [gridKey(g)]),
-    couches: await query(`SELECT * FROM factor_layers ORDER BY id DESC`),
+    couches: await query(`SELECT l.*, w.nom_fr wilaya FROM factor_layers l LEFT JOIN wilayas w ON w.code = l.wilaya_code ORDER BY l.theme NULLS LAST, l.wilaya_code, l.id DESC`),
+    themes: (await query(`SELECT DISTINCT theme FROM (SELECT theme FROM factor_layers UNION SELECT source->>'theme' FROM risk_factors WHERE source->>'type' = 'theme') t WHERE theme IS NOT NULL ORDER BY 1`)).map((r) => r.theme),
   });
 }));
 
 const SourceZ = z.discriminatedUnion('type', [
   z.object({ type: z.literal('couche'), layer_id: z.number().int() }),
+  z.object({ type: z.literal('theme'), theme: z.string().regex(/^[a-z][a-z0-9_]{1,40}$/) }),
   z.object({ type: z.literal('table'), table: z.enum(Object.keys(SOURCE_TABLES) as [string, ...string[]]) }),
   z.object({ type: z.literal('cote') }),
   z.object({ type: z.literal('occupation_sol'), classes: z.array(z.number().int()).min(1) }),
-  z.object({ type: z.literal('relief'), variable: z.enum(['altitude', 'pente']) }),
+  z.object({ type: z.literal('relief'), variable: z.enum(['altitude', 'pente', 'exposition_nord', 'exposition_est']) }),
   z.object({ type: z.literal('meteo'), variable: z.enum(['fwi', 'isi', 'dc', 'jours_sans_pluie']) }),
   z.object({ type: z.literal('calendrier'), variable: z.enum(['mois', 'fin_de_semaine', 'jour_ferie', 'moisson', 'ecobuage']) }),
   z.object({ type: z.literal('historique') }),
@@ -57,7 +61,7 @@ function checkCoherence(b: z.infer<typeof FactorZ>) {
   if (dyn !== (b.calcul === 'jour')) throw new HttpError(400, 'Les facteurs météo, calendrier et historique utilisent le calcul « jour », et eux seuls');
   if (b.source.type === 'occupation_sol' && b.calcul !== 'part_surface') throw new HttpError(400, 'Occupation du sol : calcul « part de surface »');
   if (b.source.type === 'relief' && b.calcul !== 'valeur') throw new HttpError(400, 'Relief : calcul « valeur »');
-  if (b.calcul === 'attribut' && (b.source.type !== 'couche' || !b.params.champ)) throw new HttpError(400, 'Attribut : couche importée et nom du champ requis');
+  if (b.calcul === 'attribut' && (!['couche', 'theme'].includes(b.source.type) || !b.params.champ)) throw new HttpError(400, 'Attribut : couche importée (ou thème) et nom du champ requis');
   if (b.source.type === 'cote' && b.calcul !== 'distance') throw new HttpError(400, 'Côte : calcul « distance »');
   return dyn;
 }
@@ -124,36 +128,60 @@ occurrenceRouter.get('/facteurs/:id/grille', requirePerm('alerts.read'), ah(asyn
 }));
 
 // --------------------------------------------------------------- couches sources
-occurrenceRouter.post('/couches', requirePerm('risk.manage'), upload.single('file'), ah(async (req, res) => {
+occurrenceRouter.post('/couches', requireAnyPerm('risk.manage', 'referentiels.wilaya'), upload.single('file'), ah(async (req, res) => {
   if (!req.file) throw new HttpError(400, 'Fichier manquant (GeoJSON, KML, Shapefile zippé, CSV avec latitude/longitude)');
-  const b = parse(z.object({ nom: z.string().min(2).max(120), source: z.string().max(200).optional(), licence: z.string().max(120).optional(), date_donnees: z.string().max(40).optional() }), req.body);
+  const b = parse(z.object({ nom: z.string().min(2).max(120), theme: z.string().regex(/^[a-z][a-z0-9_]{1,40}$/, 'thème : minuscules, chiffres, _').optional(),
+    wilaya_code: z.coerce.number().int().min(1).max(58).optional(), remplacer: z.preprocess((v) => v === true || v === 'true', z.boolean()).default(false),
+    source: z.string().max(200).optional(), licence: z.string().max(120).optional(), date_donnees: z.string().max(40).optional() }), req.body);
+  const scope = dataScope(req, 'risk.manage');
+  const wilaya = targetWilaya(scope, b.wilaya_code);
   const { records } = await readFile(req.file);
   const feats = records.filter((r) => r.geometry);
   if (!feats.length) throw new HttpError(400, 'Aucune géométrie lisible dans le fichier');
   const kinds = new Set(feats.map((f) => String(f.geometry.type).replace('Multi', '')));
   const type = kinds.size > 1 ? 'mixte' : kinds.has('Point') ? 'points' : kinds.has('LineString') ? 'lignes' : 'polygones';
   const attrs = [...new Set(feats.flatMap((f) => Object.keys(f.props ?? {})))].slice(0, 50);
-  const layer = await one(
-    `INSERT INTO factor_layers (nom, type_geom, source, licence, date_donnees, attributs, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-    [b.nom, type, b.source ?? null, b.licence ?? null, b.date_donnees ?? null, attrs, req.user!.id]).catch((e) => {
-    if (String(e.message).includes('unique')) throw new HttpError(409, `Une couche « ${b.nom} » existe déjà`);
-    throw e;
+  let replaced = 0;
+  const layer = await tx(async (c) => {
+    if (b.remplacer && b.theme) {
+      // remplace la couche précédente du même thème pour la même wilaya
+      const old = await c.query(`SELECT id FROM factor_layers WHERE theme = $1 AND wilaya_code IS NOT DISTINCT FROM $2`, [b.theme, wilaya]);
+      for (const o of old.rows) {
+        const used = await c.query(`SELECT 1 FROM risk_factors WHERE source->>'type' = 'couche' AND (source->>'layer_id')::int = $1`, [o.id]);
+        if (used.rowCount) throw new HttpError(409, `La couche ${o.id} est utilisée directement par un facteur : la supprimer à la main`);
+        await c.query(`DELETE FROM factor_layers WHERE id = $1`, [o.id]);
+        replaced++;
+      }
+    }
+    const l = await c.query(
+      `INSERT INTO factor_layers (nom, type_geom, source, licence, date_donnees, attributs, created_by, theme, wilaya_code) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+      [b.nom, type, b.source ?? null, b.licence ?? null, b.date_donnees ?? null, attrs, req.user!.id, b.theme ?? null, wilaya]).catch((e) => {
+      if (String(e.message).includes('unique') || String(e.code) === '23505') throw new HttpError(409, `Une couche « ${b.nom} » existe déjà pour ce territoire`);
+      throw e;
+    });
+    return l.rows[0];
   });
-  let n = 0, rejected = 0;
+  let n = 0, rejected = 0, outside = 0;
   for (let i = 0; i < feats.length; i += 500) {
     const chunk = feats.slice(i, i + 500);
     const r = await query(
       `INSERT INTO factor_features (layer_id, geom, attrs)
-       SELECT $1, ST_MakeValid(ST_Force2D(ST_SetSRID(ST_GeomFromGeoJSON(g), 4326))), a FROM jsonb_to_recordset($2::jsonb) AS t(g text, a jsonb) RETURNING id`,
-      [layer!.id, JSON.stringify(chunk.map((f) => ({ g: JSON.stringify(f.geometry), a: f.props ?? {} })))]).catch(() => null);
-    if (r) n += r.length; else rejected += chunk.length;
+       SELECT $1, g, a FROM (SELECT ST_MakeValid(ST_Force2D(ST_SetSRID(ST_GeomFromGeoJSON(g), 4326))) g, a FROM jsonb_to_recordset($2::jsonb) AS t(g text, a jsonb)) x
+        WHERE $3::int IS NULL OR ST_Intersects(x.g, (SELECT geom FROM wilaya_territories WHERE code = $3))
+       RETURNING id`,
+      [layer.id, JSON.stringify(chunk.map((f) => ({ g: JSON.stringify(f.geometry), a: f.props ?? {} }))), scope.national ? null : wilaya]).catch(() => null);
+    if (r) { n += r.length; outside += chunk.length - r.length; } else rejected += chunk.length;
   }
-  const outside = (await one(`SELECT count(*)::int n FROM factor_features WHERE layer_id = $1 AND NOT ST_Intersects(geom, ST_MakeEnvelope(-9, 18, 12.5, 38, 4326))`, [layer!.id]))!.n;
-  await query(`UPDATE factor_layers SET nb_objets = $2 WHERE id = $1`, [layer!.id, n]);
-  await audit(req, 'eclosion.layer_import', 'factor_layers', String(layer!.id), { nom: b.nom, objets: n, rejetes: rejected });
-  res.status(201).json({ id: layer!.id, type_geom: type, objets: n, rejetes: rejected, hors_algerie: outside, attributs: attrs });
+  if (!n) { await query(`DELETE FROM factor_layers WHERE id = $1`, [layer.id]); throw new HttpError(400, `Aucun objet retenu (${outside} hors de votre wilaya, ${rejected} illisible(s))`); }
+  await query(`UPDATE factor_layers SET nb_objets = $2 WHERE id = $1`, [layer.id, n]);
+  if (b.theme) await query(`UPDATE risk_factors SET statut = 'a_calculer' WHERE source->>'type' = 'theme' AND source->>'theme' = $1`, [b.theme]);
+  await audit(req, 'eclosion.layer_import', 'factor_layers', String(layer.id), { nom: b.nom, theme: b.theme, wilaya, objets: n, hors_wilaya: outside, rejetes: rejected, remplacees: replaced });
+  res.status(201).json({ id: layer.id, type_geom: type, objets: n, rejetes: rejected, hors_wilaya: outside, remplacees: replaced, attributs: attrs, wilaya_code: wilaya });
 }));
-occurrenceRouter.delete('/couches/:id', requirePerm('risk.manage'), ah(async (req, res) => {
+occurrenceRouter.delete('/couches/:id', requireAnyPerm('risk.manage', 'referentiels.wilaya'), ah(async (req, res) => {
+  const scope = dataScope(req, 'risk.manage');
+  const l = await one(`SELECT wilaya_code FROM factor_layers WHERE id = $1`, [req.params.id]);
+  if (l && !scope.national && l.wilaya_code !== scope.wilaya) throw new HttpError(403, 'Couche d\'une autre wilaya : suppression réservée à son responsable');
   const used = await query(`SELECT code FROM risk_factors WHERE source->>'type' = 'couche' AND (source->>'layer_id')::int = $1`, [req.params.id]);
   if (used.length) throw new HttpError(409, `Couche utilisée par : ${used.map((u) => u.code).join(', ')}`);
   await query(`DELETE FROM factor_layers WHERE id = $1`, [req.params.id]);
@@ -226,10 +254,19 @@ occurrenceRouter.post('/modeles/:id/activer', requirePerm('risk.manage'), ah(asy
   emit('layers:refresh', { kind: 'eclosion' });
   res.json({ cartes });
 }));
-occurrenceRouter.get('/cartes', requirePerm('alerts.read'), ah(async (_req, res) => {
-  res.json(await query(
+occurrenceRouter.get('/cartes', requirePerm('alerts.read'), ah(async (req, res) => {
+  const scope = await scopeOf(req);
+  const maps = await query(
     `SELECT id, valid_date::text jour, lead_days, metadata, classes, is_demo, created_at FROM risk_maps
-      WHERE kind = 'eclosion' AND base_date = (SELECT max(base_date) FROM risk_maps WHERE kind = 'eclosion') ORDER BY valid_date`));
+      WHERE kind = 'eclosion' AND base_date = (SELECT max(base_date) FROM risk_maps WHERE kind = 'eclosion') ORDER BY valid_date`);
+  if (scope) {
+    // compétence territoriale : seules les wilayas du territoire, et leur total
+    for (const m of maps) {
+      const list = (m.metadata?.attendus_wilaya ?? []).filter((x: any) => scope.includes(x.code));
+      m.metadata = { ...m.metadata, attendus_wilaya: list, attendus_total: Math.round(list.reduce((a: number, x: any) => a + x.attendus, 0) * 1000) / 1000, territoire: true };
+    }
+  }
+  res.json(maps);
 }));
 
 /** Carte pour un jour choisi (rejeu d'un jour passé pour vérification, ou jour à venir). */

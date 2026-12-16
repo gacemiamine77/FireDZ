@@ -26,13 +26,14 @@ export interface PreventionSettings {
   facteur_hors_foret: number;
   facteur_non_surveille: number;
   facteur_delai_depasse: number;
+  poids_pente: number;          // indice × (1 + poids_pente × min(1, pente / 30°)) : feu plus rapide en montée, accès plus difficile
 }
 
 export const PREVENTION_DEFAULTS: PreventionSettings = {
   classe_minimale: 3, delai_cible_min: 20, facteur_detour: 1.4, rayon_enjeux_km: 3, deplacement_max_km: 60,
   vitesse_defaut_kmh: { ccf: 50, colonne_mobile: 45, premiere_intervention: 55, patrouille: 50, helicoptere: 200, avion_bombardier: 300, engin: 25 },
   mobilisation_min: { sol: 5, aerien: 15 },
-  poids_classe: { '2': 0.5, '3': 1, '4': 2 }, poids_enjeu: 0.5, facteur_hors_foret: 0.3, facteur_non_surveille: 1.3, facteur_delai_depasse: 1.2,
+  poids_classe: { '2': 0.5, '3': 1, '4': 2 }, poids_enjeu: 0.5, facteur_hors_foret: 0.3, facteur_non_surveille: 1.3, facteur_delai_depasse: 1.2, poids_pente: 0.5,
 };
 
 /** Date SQL (DATE → objet Date à minuit local) en « AAAA-MM-JJ ». */
@@ -89,7 +90,7 @@ export interface PriorityCell {
   eau_m: number | null; eau_nom: string | null;
   moyen: { code: string; nom: string; type: string; km: number; delai_min: number } | null;
   commune: string | null; commune_id: number | null; wilaya_code: number | null; wilaya: string | null;
-  score: number; facteurs: Record<string, number>;
+  score: number; facteurs: Record<string, number>; pente_deg: number | null;
 }
 
 /** Cellules de classe ≥ minClass, enrichies (une requête PostGIS pour toutes les cellules). */
@@ -140,6 +141,18 @@ export async function priorityCells(opts: { kind?: 'auto' | 'risque' | 'danger';
     [idx, lon, lat, cls, val, g.step, s.rayon_enjeux_km * 1000]) : [];
 
   const units = await availableUnits();
+  // Pente moyenne (facteur « pente_deg » calculé sur la grille de modélisation à partir des rasters des wilayas)
+  const slope = await one(
+    `SELECT fg.grid, fg."values" FROM factor_grids fg JOIN risk_factors f ON f.id = fg.factor_id
+      WHERE f.code = 'pente_deg' AND f.statut = 'calcule' ORDER BY fg.computed_at DESC LIMIT 1`);
+  const slopeAt = (lon: number, lat: number): number | null => {
+    if (!slope) return null;
+    const sg = slope.grid as GridDef;
+    const c = Math.floor((lon - sg.west) / sg.step), r = sg.nrows - 1 - Math.floor((lat - sg.south) / sg.step);
+    if (r < 0 || c < 0 || r >= sg.nrows || c >= sg.ncols) return null;
+    const v = slope.values[r * sg.ncols + c];
+    return v == null ? null : Number(v);
+  };
   // Cellules hors de toute commune (mer, pays voisins) écartées dès que les limites communales sont chargées
   const communesLoaded = !!(await one(`SELECT 1 FROM communes WHERE geom IS NOT NULL LIMIT 1`));
   const cells: PriorityCell[] = [];
@@ -164,17 +177,20 @@ export async function priorityCells(opts: { kind?: 'auto' | 'risque' | 'danger';
       surveillance: surveille ? 1 : s.facteur_non_surveille,
       delai: !best || best.delai_min > s.delai_cible_min ? s.facteur_delai_depasse : 1,
     };
+    const pente = slopeAt(r.lon, r.lat);
+    if (pente !== null) f.pente = Math.round((1 + s.poids_pente * Math.min(1, pente / 30)) * 100) / 100;
     const score = Object.values(f).reduce((a, b) => a * b, 1);
     cells.push({
       idx: r.idx, lon: r.lon, lat: r.lat, valeur: Math.round(r.val * 1000) / 1000, classe: r.cls, classe_label: RISK_CLASS_LABELS[r.cls],
       enjeux: ids.length, enjeux_ids: ids, categories: r.categories, massif: r.massif, vu_vigie: r.vu_vigie, vu_camera: r.vu_camera, surveille,
       eau_m: r.eau_m === null ? null : Number(r.eau_m), eau_nom: r.eau_nom, moyen: best,
       commune: r.commune, commune_id: r.commune_id, wilaya_code: r.wilaya_code, wilaya: r.wilaya,
-      score: Math.round(score * 100) / 100, facteurs: f,
+      score: Math.round(score * 100) / 100, facteurs: f, pente_deg: pente === null ? null : Math.round(pente * 10) / 10,
     });
   }
   cells.sort((a, b) => b.score - a.score);
-  return { ref, settings: s, minClass, truncated, cells, grid: g, foretSeulement: !!opts.foretSeulement };
+  return { ref, settings: s, minClass, truncated, cells, grid: g, foretSeulement: !!opts.foretSeulement,
+    pente: slope ? 'pente moyenne des rasters fournis par les wilayas (facteur « Pente »)' : 'pente non disponible : aucun facteur « Pente » calculé (rasters de relief à importer par les wilayas)' };
 }
 
 export async function availableUnits() {
@@ -236,6 +252,7 @@ export function cellsGeoJSON(cells: PriorityCell[], g: GridDef = NATIONAL_GRID, 
         surveille: c.surveille, eau: c.eau_m === null ? null : `${(c.eau_m / 1000).toFixed(1)} km (${c.eau_nom})`,
         moyen_le_plus_rapide: c.moyen ? `${c.moyen.code} – ${c.moyen.delai_min} min (${c.moyen.km} km)` : 'aucun moyen disponible',
         delai_depasse: !c.moyen || (s ? c.moyen.delai_min > s.delai_cible_min : false), commune: c.commune, wilaya: c.wilaya,
+        pente: c.pente_deg === null ? null : `${c.pente_deg}°`,
       },
     })),
   };

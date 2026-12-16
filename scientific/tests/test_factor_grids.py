@@ -30,8 +30,13 @@ def test_relief(tmp_path):
                        crs="EPSG:4326", transform=from_origin(6.0, 37.5, 0.001, 0.001), nodata=-9999) as ds:
         ds.write(z, 1)
     cells = list(range(G["ncols"] * G["nrows"]))
-    alt = np.array(factors_relief({"grid": G, "cellules": cells, "variable": "altitude", "path": str(tmp_path / "mnt.tif")})["values"], dtype=float)
-    pente = np.array(factors_relief({"grid": G, "cellules": cells, "variable": "pente", "path": str(tmp_path / "mnt.tif")})["values"], dtype=float)
+    src = [{"kind": "mnt", "path": str(tmp_path / "mnt.tif"), "nom": "MNT wilaya"}]
+    alt = np.array(factors_relief({"grid": G, "cellules": cells, "variable": "altitude", "sources": src})["values"], dtype=float)
+    pente = np.array(factors_relief({"grid": G, "cellules": cells, "variable": "pente", "sources": src})["values"], dtype=float)
+    est = np.array(factors_relief({"grid": G, "cellules": cells, "variable": "exposition_est", "sources": src})["values"], dtype=float)
+    nord = np.array(factors_relief({"grid": G, "cellules": cells, "variable": "exposition_nord", "sources": src})["values"], dtype=float)
+    # le terrain monte vers l'est : les versants regardent l'OUEST
+    assert np.nanmedian(est) < -0.95 and abs(np.nanmedian(nord)) < 0.05
     a = alt.reshape(G["nrows"], G["ncols"])
     assert a[0, 0] < a[0, -1]                                 # l'altitude croît vers l'est
     expected = np.degrees(np.arctan(10 / (0.001 * 111320 * np.cos(np.radians(36)))))

@@ -49,3 +49,12 @@ export const requirePerm =
     if (missing.length) return next(new HttpError(403, `Permission refusée (${missing.join(', ')})`));
     next();
   };
+
+/** Au moins une des permissions. */
+export const requireAnyPerm =
+  (...perms: Permission[]) =>
+  (req: Request, _res: Response, next: NextFunction) => {
+    if (!req.user) return next(new HttpError(401, 'Authentification requise'));
+    if (!perms.some((p) => hasPermission(req.user!.role, p))) return next(new HttpError(403, `Permission refusée (${perms.join(' ou ')})`));
+    next();
+  };

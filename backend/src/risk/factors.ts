@@ -69,6 +69,11 @@ async function cellsTable(client: pg.PoolClient, g: GridDef) {
 /** Sous-requête des objets source d'un facteur (géométrie « geom »). */
 function sourceSql(src: any, params: unknown[]) {
   if (src.type === 'couche') { params.push(src.layer_id); return `SELECT geom FROM factor_features WHERE layer_id = $${params.length}`; }
+  if (src.type === 'theme') {
+    // toutes les couches de ce thème, fournies wilaya par wilaya
+    params.push(src.theme);
+    return `SELECT ff.geom FROM factor_features ff JOIN factor_layers fl ON fl.id = ff.layer_id WHERE fl.theme = $${params.length}`;
+  }
   if (src.type === 'table') {
     const t = SOURCE_TABLES[src.table];
     if (!t) throw new Error(`Table source non autorisée : ${src.table}`);
@@ -118,7 +123,7 @@ export async function computeFactor(factorId: number) {
     await client.query('BEGIN');
     const m = await cellsTable(client, g);
     const src = f.source, p = f.params ?? {};
-    if (['couche', 'table', 'cote'].includes(src.type)) {
+    if (['couche', 'theme', 'table', 'cote'].includes(src.type)) {
       const params: unknown[] = [];
       const s = sourceSql(src, params);
       if (f.calcul === 'distance') {
@@ -152,10 +157,11 @@ export async function computeFactor(factorId: number) {
           for (const i of m.idx) full[i] = f.calcul === 'densite' ? per[i] / cellKm2 : per[i];
         }
       } else if (f.calcul === 'attribut') {
-        if (src.type !== 'couche' || !p.champ) throw new Error('Calcul « attribut » : couche de polygones et champ numérique requis');
+        if (!['couche', 'theme'].includes(src.type) || !p.champ) throw new Error('Calcul « attribut » : couche de polygones et champ numérique requis');
         params.push(p.champ);
+        const layerCond = src.type === 'couche' ? 'f.layer_id = $1' : 'f.layer_id IN (SELECT id FROM factor_layers WHERE theme = $1)';
         const rows = (await client.query(
-          `SELECT c.idx, (SELECT (f.attrs->>$${params.length})::float FROM factor_features f WHERE f.layer_id = $1 AND ST_Contains(f.geom, c.geom)
+          `SELECT c.idx, (SELECT (f.attrs->>$${params.length})::float FROM factor_features f WHERE ${layerCond} AND ST_Contains(f.geom, c.geom)
                             AND (f.attrs->>$${params.length}) ~ '^-?[0-9.]+$' LIMIT 1) v FROM tmp_cells c`, params)).rows;
         for (const r of rows) full[r.idx] = r.v == null ? NaN : Number(r.v);
       } else throw new Error(`Calcul ${f.calcul} non pris en charge pour cette source`);
@@ -167,12 +173,30 @@ export async function computeFactor(factorId: number) {
       r.values.forEach((v, i) => { full[i] = v == null ? NaN : v; });
       note = `${lc.occupation_sol.nom}`;
     } else if (src.type === 'relief') {
-      const dem = await one(`SELECT path, nom FROM dem_sources WHERE active ORDER BY resolution_m ASC NULLS LAST, id DESC LIMIT 1`);
-      if (!dem) throw new Error('Aucun MNT importé (Administration → Référentiels et relief)');
-      const r = await science<{ values: (number | null)[] }>('/factors/relief', { grid: g, cellules: m.idx, variable: src.variable, path: path.resolve(dem.path) }, 1_800_000);
-      r.values.forEach((v, i) => { full[i] = v == null ? NaN : v; });
-      note = `MNT ${dem.nom}`;
-    } else {
+      // Traitement wilaya par wilaya : chaque wilaya calcule ses cellules avec SES rasters ; puis rasters nationaux pour le reste
+      const rasters = await query(`SELECT id, nom, path, kind, unite, wilaya_code FROM dem_sources WHERE active ORDER BY resolution_m ASC NULLS LAST, id DESC`);
+      if (!rasters.length) throw new Error('Aucun MNT, raster de pente ou d\'exposition importé (Administration → Référentiels et relief)');
+      const wil = await gridWilayas(g);
+      const byW = new Map<number | null, any[]>();
+      for (const r of rasters) { const k = r.wilaya_code ?? null; if (!byW.has(k)) byW.set(k, []); byW.get(k)!.push(r); }
+      const done = new Set<number>();
+      const parts: string[] = [];
+      const src2 = (list: any[]) => list.map((r) => ({ kind: r.kind, path: path.resolve(r.path), unite: r.unite, nom: r.nom }));
+      const run = async (cells: number[], list: any[], label: string) => {
+        if (!cells.length) return;
+        const r = await science<{ values: (number | null)[]; avertissements: string[] }>('/factors/relief', { grid: g, cellules: cells, variable: src.variable, sources: src2(list) }, 1_800_000);
+        let n = 0;
+        for (const i of cells) { const v = r.values[i]; if (v != null) { full[i] = v; done.add(i); n++; } }
+        parts.push(`${label} : ${n} cellule(s)`);
+        if (r.avertissements?.length) note += ` ${r.avertissements.join(' ; ')}`;
+      };
+      for (const [w, list] of byW) {
+        if (w === null) continue;
+        await run(m.idx.filter((i) => wil[i] === w), list, `wilaya ${w}`);
+      }
+      if (byW.has(null)) await run(m.idx.filter((i) => !done.has(i)), byW.get(null)!, 'rasters nationaux');
+      note = `${parts.join(' ; ')}${note}`;
+        } else {
       throw new Error(`Source ${src.type} inconnue`);
     }
     const vals = m.idx.map((i) => full[i]).filter(Number.isFinite);
@@ -203,7 +227,8 @@ async function sourceStamp(src: any) {
   if (src.type === 'couche') return (await one(`SELECT nb_objets, created_at FROM factor_layers WHERE id = $1`, [src.layer_id])) ?? null;
   if (src.type === 'table' && SOURCE_TABLES[src.table]) return (await one(`SELECT count(*)::int n FROM ${src.table}`))?.n ?? 0;
   if (src.type === 'occupation_sol') return (await getSetting<any>('combustibles')).occupation_sol.source;
-  if (src.type === 'relief') return (await one(`SELECT max(id) id FROM dem_sources WHERE active`))?.id ?? null;
+  if (src.type === 'relief') return (await query(`SELECT id FROM dem_sources WHERE active ORDER BY id`)).map((r) => r.id);
+  if (src.type === 'theme') return (await query(`SELECT id, nb_objets FROM factor_layers WHERE theme = $1 ORDER BY id`, [src.theme]));
   return null;
 }
 

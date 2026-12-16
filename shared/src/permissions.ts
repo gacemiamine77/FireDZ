@@ -31,6 +31,7 @@ export const PERMISSIONS = [
   'deployment.validate',
   'forecasts.manage',
   'data.reset',
+  'referentiels.wilaya',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -43,7 +44,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'alerts.read', 'alerts.update_status', 'alerts.assign', 'missions.propose', 'missions.validate',
     'missions.record_result', 'fires.read', 'fires.manage', 'resources.read', 'resources.manage',
     'observations.create', 'reports.read_personal', 'audit.read', 'notices.create', 'notices.approve',
-    'simulations.run', 'history.edit', 'safety.manage', 'units.manage', 'deployment.propose', 'deployment.validate', 'forecasts.manage',
+    'simulations.run', 'history.edit', 'safety.manage', 'units.manage', 'deployment.propose', 'deployment.validate', 'forecasts.manage', 'referentiels.wilaya',
   ],
   operateur_centre: [
     'alerts.read', 'alerts.update_status', 'alerts.assign', 'missions.propose', 'missions.record_result',

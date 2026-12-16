@@ -162,6 +162,7 @@ function RiskTab({ q, ov, loading }: { q: any; ov: any; loading: boolean }) {
       <details className="rounded-md border border-gray-200 bg-white p-3 text-xs text-gray-600">
         <summary className="cursor-pointer font-medium text-gray-800">Méthode et limites</summary>
         <p className="mt-2">{ov.methode}</p>
+        {ov.pente && <p className={cx('mt-1', /non disponible/.test(ov.pente) && 'text-amber-700')}>Pente : {ov.pente}.</p>}
         <p className="mt-1">Pondérations en vigueur : {JSON.stringify(ov.ponderations)}</p>
         <ul className="mt-1 list-disc pl-5">
           <li>Délais : distance à vol d'oiseau × facteur de détour, vitesse moyenne par type de moyen, temps de mobilisation. Aucun réseau routier de référence n'est utilisé.</li>

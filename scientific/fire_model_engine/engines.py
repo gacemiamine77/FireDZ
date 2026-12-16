@@ -35,6 +35,7 @@ from .fuels import DEFAULT_OUTSIDE_FOREST, FUEL_MODELS, fuel_for_vegetation
 from .geo import Grid, LocalProjection, geojson_to_geom, to_multipolygon_geojson
 from .metrics import brier_and_calibration, compare_perimeters
 from .landcover import LandcoverError, fuel_from_classes, sample_classes
+from . import terrain
 from .rothermel import Moisture, SpreadResult, directional_ros, estimate_dead_moisture, ffmc_to_moisture, rothermel
 
 OFFSETS = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1),
@@ -122,15 +123,21 @@ class PreparedInputs:
             woody=pick("woody", 0.90, "ligneux méditerranéens en été (90 %) – à mesurer"),
         )
 
-        t = raw.get("terrain")
-        if t and t.get("slope_pct") is not None:
+        t = raw.get("terrain") or {}
+        self.terrain_rasters = None
+        if t.get("slope_pct") is not None:
+            # pente saisie par l'opérateur : uniforme, prioritaire sur les rasters
             self.slope, self.upslope = float(t["slope_pct"]), (float(t.get("aspect_deg", 0)) + 180) % 360
             self.assumptions.append({"parametre": "pente", "valeur": f"{self.slope} % uniforme, montée vers {self.upslope}°",
-                                     "origine": t.get("source", "saisie"), "remarque": "pente uniforme (MNT non intégré)"})
+                                     "origine": t.get("source", "saisie"), "remarque": "pente uniforme saisie : les rasters de relief ne sont pas utilisés"})
+        elif t.get("rasters"):
+            # pente et exposition CELLULE PAR CELLULE (rasters fournis : MNT, pente, exposition) – voir SpatialDomain
+            self.slope, self.upslope = 0.0, 0.0
+            self.terrain_rasters = t["rasters"]
         else:
             self.slope, self.upslope = 0.0, 0.0
             self.assumptions.append({"parametre": "pente", "valeur": "terrain plat", "origine": "hypothèse",
-                                     "remarque": "aucun MNT importé : l'effet de la pente est IGNORÉ, ce qui sous-estime la propagation en montée"})
+                                     "remarque": "aucun MNT, raster de pente ou d'exposition ne couvre la zone : l'effet de la pente est IGNORÉ, ce qui sous-estime la propagation en montée"})
 
         self.fuel_override = raw.get("fuel_override")
         if self.fuel_override and self.fuel_override not in FUEL_MODELS:
@@ -219,7 +226,8 @@ class SpatialDomain:
         for code in fuels_present:
             fm = FUEL_MODELS[code]
             if fm.burnable:
-                r = spread_fn(fm, perturbed_moisture(p.moist, -2 * p.m_sd), max_wind * p.waf, 0.0, p.slope, p.upslope)
+                r = spread_fn(fm, perturbed_moisture(p.moist, -2 * p.m_sd), max_wind * p.waf, 0.0,
+                              60.0 if p.terrain_rasters else p.slope, 0.0 if p.terrain_rasters else p.upslope)
                 max_ros = max(max_ros, r.ros_head_m_min)
         max_ros *= p.ros_factor
         reach = max_ros * max(p.horizons) * 1.15 + 300
@@ -246,8 +254,38 @@ class SpatialDomain:
             for g, code, _, _ in p.fuel_polys:
                 idx[self.grid.rasterize(g)] = codes.index(code)
         self.fuel_idx = idx
+        # Relief par cellule : classe de pente × secteur de montée (0 = plat ou inconnu)
+        self.slope_bin = np.zeros(self.grid.shape, dtype=int)
+        self.sector = np.zeros(self.grid.shape, dtype=int)
+        self.terrain_info = None
+        if p.terrain_rasters:
+            self._apply_terrain()
         self.sources = self.grid.rasterize(p.initial.buffer(cell * 0.5) if p.initial.geom_type == "Point" else p.initial)
         self.fuel_share = {c: round(float((idx == i).mean()), 3) for i, c in enumerate(codes)}
+
+    def _apply_terrain(self):
+        p = self.p
+        X, Y = self.grid.centers()
+        lon = X / p.proj.kx + p.proj.lon0
+        lat = Y / p.proj.ky + p.proj.lat0
+        slope, upslope, info = terrain.terrain_for(lon, lat, self.cell, self.cell, p.terrain_rasters)
+        p.warnings.extend(info["avertissements"])
+        cov = info["couverture"]
+        if cov == 0:
+            p.warnings.append("Rasters de relief présents mais ne couvrant pas la zone de calcul : terrain supposé plat.")
+            p.assumptions.append({"parametre": "pente", "valeur": "terrain plat", "origine": "hypothèse",
+                                  "remarque": "aucun raster de relief ne couvre la zone : l'effet de la pente est IGNORÉ"})
+            return
+        self.slope_bin, self.sector = terrain.classes(slope, upslope)
+        s = slope[np.isfinite(slope)]
+        self.terrain_info = {"couverture": cov, "pente_moyenne_pct": round(float(s.mean()), 1), "pente_max_pct": round(float(s.max()), 1), "rasters": info["rasters"]}
+        noms = ", ".join(sorted({f"{r['nom']} ({r['kind']})" for r in info["rasters"]}))
+        p.assumptions.append({
+            "parametre": "pente", "valeur": f"par cellule : moyenne {self.terrain_info['pente_moyenne_pct']} %, maximum {self.terrain_info['pente_max_pct']} %",
+            "origine": noms or "rasters fournis",
+            "remarque": "pente et direction de montée de chaque cellule (classes de pente, 16 secteurs)"
+                        + ("" if cov >= 0.999 else f" ; {round((1 - cov) * 100)} % de la zone sans donnée de relief : supposé plat"),
+        })
 
     def _apply_landcover(self, idx, codes):
         """Combustible de chaque cellule d'après l'occupation du sol ; les massifs de l'inventaire sont appliqués ensuite (prioritaires)."""
@@ -279,26 +317,38 @@ class SpatialDomain:
     def arrival(self, moist: Moisture, wind_kmh: float, wind_from: float, sources: np.ndarray, ros_factor: float = 1.0):
         """Temps d'arrivée (min) depuis les cellules sources, vent constant."""
         p = self.p
-        nf = len(self.codes)
         az = np.array([math.degrees(math.atan2(dc, -dr)) % 360 for dr, dc in OFFSETS])
         dist = np.array([self.cell * math.hypot(dr, dc) for dr, dc in OFFSETS])
-        ros = np.zeros((nf, len(OFFSETS)))
+        NS, NA = len(terrain.SLOPE_MID), terrain.N_SECTORS
+        # classe de chaque cellule : combustible × classe de pente × secteur de montée
+        cls_grid = (self.fuel_idx.astype(np.int64) * NS + self.slope_bin) * NA + self.sector
+        uniq, inv = np.unique(cls_grid, return_inverse=True)
+        cls_dense = inv.reshape(cls_grid.shape)
+        ros = np.zeros((len(uniq), len(OFFSETS)))
         info = {}
-        for i, code in enumerate(self.codes):
+        for k, c in enumerate(uniq.tolist()):
+            fi, rem = divmod(c, NS * NA)
+            sb, sec = divmod(rem, NA)
+            code = self.codes[fi]
             fm = FUEL_MODELS[code]
             if not fm.burnable:
                 continue
-            res = self.spread_fn(fm, moist, wind_kmh * p.waf, (wind_from + 180) % 360, p.slope, p.upslope)
-            info[code] = res
-            ros[i] = directional_ros(res, az) * ros_factor
+            if self.p.terrain_rasters and self.terrain_info:
+                slope, up = float(terrain.SLOPE_MID[sb]), sec * (360.0 / NA)
+            else:
+                slope, up = p.slope, p.upslope
+            res = self.spread_fn(fm, moist, wind_kmh * p.waf, (wind_from + 180) % 360, slope, up)
+            if sb == 0 or code not in info:
+                info[code] = res  # résumé : plat de préférence
+            ros[k] = directional_ros(res, az) * ros_factor
         nr, nc = self.grid.shape
         flat = np.arange(nr * nc).reshape(nr, nc)
         rows_src, cols_tgt, costs = [], [], []
         for o, (dr, dc) in enumerate(OFFSETS):
             r0, r1 = max(0, -dr), min(nr, nr - dr)
             c0, c1 = max(0, -dc), min(nc, nc - dc)
-            fa = self.fuel_idx[r0:r1, c0:c1]
-            fb = self.fuel_idx[r0 + dr:r1 + dr, c0 + dc:c1 + dc]
+            fa = cls_dense[r0:r1, c0:c1]
+            fb = cls_dense[r0 + dr:r1 + dr, c0 + dc:c1 + dc]
             ra, rb = ros[fa, o], ros[fb, o]
             ok = (ra > 0) & (rb > 0)
             cost = 0.5 * dist[o] / np.where(ok, ra, 1) + 0.5 * dist[o] / np.where(ok, rb, 1)
@@ -457,6 +507,7 @@ class RothermelMTT(BaseEngine):
             "comportement": {c: spread_summary(r) for c, r in (base_info or {}).items()},
             "combustible_dominant": dominant,
             "repartition_combustibles": dom.fuel_share,
+            "relief": getattr(dom, "terrain_info", None),
             "occupation_du_sol": getattr(dom, "landcover_stats", None),
             "grille": {"cellule_m": round(dom.cell, 1), "colonnes": grid.ncols, "lignes": grid.nrows},
             "facteur_vitesse": k,

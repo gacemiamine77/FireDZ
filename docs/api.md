@@ -242,6 +242,18 @@ Le résumé d'entrée d'une simulation (`inputs_summary.vent`) conserve la séri
 | GET · POST | `/eclosion/modeles` · `/eclosion/modeles/:id/activer` | alerts.read · risk.manage | Modèles ; activation (cartes J0–J+3) |
 | GET · POST | `/eclosion/cartes` · `/eclosion/cartes/generer` | alerts.read · risk.manage | Cartes du jour ; carte pour une date choisie (rejeu) |
 
+### Relief et données des wilayas (v0.16) – voir [relief-et-donnees-wilaya.md](relief-et-donnees-wilaya.md)
+
+| Méthode | Chemin | Droits | Rôle |
+|---|---|---|---|
+| POST | `/referentiels/mnt` | `referentiels.manage` ou `referentiels.wilaya` | GeoTIFF : `kind` (mnt, pente, exposition), `unite` (pente), `wilaya_code` (imposé pour un compte de wilaya) ; l'emprise doit toucher la wilaya |
+| DELETE | `/referentiels/mnt/:id` | idem | rasters de sa wilaya seulement pour un compte de wilaya |
+| POST | `/referentiels/import` | idem | compte de wilaya : massifs, enjeux, points d'eau, stations ; objets hors wilaya refusés ; « remplacer » limité à la wilaya |
+| POST | `/eclosion/couches` | `risk.manage` ou `referentiels.wilaya` | `theme`, `wilaya_code`, `remplacer` ; réponse `objets`, `hors_wilaya`, `remplacees` |
+
+Source de facteur `{ "type": "theme", "theme": "routes" }` : toutes les couches de ce thème. Source relief : `variable` ∈ altitude, pente, exposition_nord, exposition_est.
+`GET /prevention/overview` renvoie `pente` (disponibilité) et `ponderations.poids_pente`.
+
 ## Consignes et notifications (`/notices`)
 
 | POST `/notices` | notices.create | `{ audience: public\|personnel, level, title, body, title_ar?, body_ar?, wilaya_code?, commune?, zone?, expires_at?, recommended_actions? }` – public ⇒ `attente_validation` |

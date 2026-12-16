@@ -48,8 +48,8 @@ export default function ReferentielsPanel() {
             Les 18 wilayas concernées par le découpage de 2019/2021 n'ont pas de limites tant que les limites officielles ne sont pas importées.</p>
         </Card>
       )}
-      {can('referentiels.manage') && <ImportForm onDone={s.reload} />}
-      {can('referentiels.manage') && x && <DemForm dems={x.mnt} onDone={s.reload} />}
+      {(can('referentiels.manage') || can('referentiels.wilaya')) && <ImportForm onDone={s.reload} />}
+      {(can('referentiels.manage') || can('referentiels.wilaya')) && x && <DemForm dems={x.mnt} onDone={s.reload} />}
       {x?.imports?.length > 0 && (
         <Card title="Imports récents">
           <table className="w-full text-sm"><tbody>
@@ -68,7 +68,12 @@ function Line({ label, v, warn }: { label: string; v: string; warn?: boolean }) 
   return <div><span className="font-medium">{label} : </span><span className={cx(warn && 'text-amber-700')}>{v}</span></div>;
 }
 
+const WILAYA_LAYERS = ['forests', 'sensitive', 'water', 'stations'];
+
 function ImportForm({ onDone }: { onDone: () => void }) {
+  const { can, user } = useAuth();
+  const national = can('referentiels.manage');
+  const layers = national ? LAYERS : LAYERS.filter(([k]) => WILAYA_LAYERS.includes(k));
   const [layer, setLayer] = useState<string>('forests');
   const [mode, setMode] = useState<string>('remplacer_demo');
   const [file, setFile] = useState<File | null>(null);
@@ -92,9 +97,11 @@ function ImportForm({ onDone }: { onDone: () => void }) {
   };
   return (
     <Card title="Importer des données réelles (GeoJSON, KML, Shapefile zippé, CSV latitude/longitude)">
+      {!national && <p className="mb-2 rounded bg-sky-50 p-2 text-xs text-sky-900">Vous êtes responsable des données de la wilaya {user?.wilayaCode} : seuls les objets situés dans votre wilaya sont retenus,
+        et les modes « remplacer » ne suppriment que les objets de votre wilaya. Les limites administratives et l'espace aérien sont gérés au niveau national.</p>}
       <ErrorMsg error={err} />
       <div className="grid gap-2 md:grid-cols-3">
-        <Field label="Couche"><select className={inputCls} value={layer} onChange={(e) => { setLayer(e.target.value); setRep(null); }}>{LAYERS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
+        <Field label="Couche"><select className={inputCls} value={layer} onChange={(e) => { setLayer(e.target.value); setRep(null); }}>{layers.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
         <Field label="Mode"><select className={inputCls} value={mode} onChange={(e) => setMode(e.target.value)}>{MODES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
         <Field label="Fichier"><input type="file" accept=".geojson,.json,.kml,.zip,.csv" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setRep(null); }} className="text-sm" /></Field>
         <Field label="Source (ex. DGF – inventaire 2024)"><input className={inputCls} value={source} onChange={(e) => setSource(e.target.value)} /></Field>
@@ -123,9 +130,14 @@ function ImportForm({ onDone }: { onDone: () => void }) {
 }
 
 function DemForm({ dems, onDone }: { dems: any[]; onDone: () => void }) {
+  const { can, user } = useAuth();
+  const national = can('referentiels.manage');
   const [file, setFile] = useState<File | null>(null);
   const [source, setSource] = useState('');
   const [licence, setLicence] = useState('');
+  const [kind, setKind] = useState<'mnt' | 'pente' | 'exposition'>('mnt');
+  const [unite, setUnite] = useState<'degres' | 'pourcent'>('degres');
+  const [wil, setWil] = useState<string>(user?.wilayaCode ? String(user.wilayaCode) : '');
   const [target, setTarget] = useState(0);
   const [obsH, setObsH] = useState(10);
   const [rep, setRep] = useState<any>(null);
@@ -133,29 +145,47 @@ function DemForm({ dems, onDone }: { dems: any[]; onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const go = async (fn: () => Promise<any>) => { setBusy(true); setErr(null); try { setRep(await fn()); onDone(); } catch (e) { setErr(e); } finally { setBusy(false); } };
   return (
-    <Card title="Relief (MNT) et champ de vision des postes de vigie">
-      <p className="mb-2 text-xs text-gray-600">Importer un modèle numérique de terrain GeoTIFF couvrant les postes (ex. Copernicus DEM GLO-30, SRTM 30 m, ou MNT national).
+    <Card title="Relief : MNT, pente, exposition – et champ de vision des postes de vigie">
+      <p className="mb-2 text-xs text-gray-600">Chaque wilaya importe SES rasters GeoTIFF (MNT, pente, exposition), aucune donnée n'est téléchargée par la plateforme.
+        Ils servent à la propagation (pente et exposition par cellule), aux facteurs d'éclosion (altitude, pente, exposition) et à la priorisation de la prévention.
+        Si une wilaya fournit pente et exposition, elles sont utilisées telles quelles ; sinon elles sont calculées à partir du MNT. Exposition attendue en degrés depuis le nord (0–360, valeur négative = plat).
+        Les calculs se font wilaya par wilaya, avec les rasters de la wilaya concernée, puis les rasters nationaux éventuels pour les zones non couvertes.</p>
+      <p className="mb-2 text-xs text-gray-600">Champ de vision : MNT couvrant les postes (ex. MNT national, Copernicus DEM GLO-30, SRTM 30 m).
         Le champ de vision est calculé par lignes de visée depuis chaque poste (rayon de visibilité du poste), avec courbure terrestre et réfraction.
         La végétation et les bâtiments ne figurent pas dans un MNT : la visibilité réelle peut être plus faible.</p>
       <ErrorMsg error={err} />
       <div className="grid gap-2 md:grid-cols-4">
+        <Field label="Type de raster"><select className={inputCls} value={kind} onChange={(e) => setKind(e.target.value as any)}>
+          <option value="mnt">MNT (altitude, m)</option><option value="pente">Pente</option><option value="exposition">Exposition (° depuis le nord)</option></select></Field>
+        {kind === 'pente' && <Field label="Unité de la pente"><select className={inputCls} value={unite} onChange={(e) => setUnite(e.target.value as any)}>
+          <option value="degres">degrés</option><option value="pourcent">pourcentage</option></select></Field>}
+        <Field label="Wilaya" hint={national ? 'vide = raster national' : 'votre wilaya'}>
+          <input type="number" min={1} max={58} className={inputCls} value={wil} disabled={!national} onChange={(e) => setWil(e.target.value)} /></Field>
         <Field label="Fichier GeoTIFF"><input type="file" accept=".tif,.tiff" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="text-sm" /></Field>
-        <Field label="Source"><input className={inputCls} value={source} onChange={(e) => setSource(e.target.value)} placeholder="Copernicus DEM GLO-30" /></Field>
+        <Field label="Source"><input className={inputCls} value={source} onChange={(e) => setSource(e.target.value)} placeholder="MNT de la conservation des forêts" /></Field>
         <Field label="Licence"><input className={inputCls} value={licence} onChange={(e) => setLicence(e.target.value)} /></Field>
-        <div className="flex items-end"><Button size="sm" disabled={!file || busy} onClick={() => go(() => { const fd = new FormData(); fd.append('file', file!); fd.append('source', source); fd.append('licence', licence); return api('/referentiels/mnt', { form: fd }); })}>Importer le MNT</Button></div>
+        <div className="flex items-end"><Button size="sm" disabled={!file || busy} onClick={() => go(() => {
+          const fd = new FormData(); fd.append('file', file!); fd.append('source', source); fd.append('licence', licence); fd.append('kind', kind);
+          if (kind === 'pente') fd.append('unite', unite); if (wil) fd.append('wilaya_code', wil);
+          return api('/referentiels/mnt', { form: fd }); })}>{busy ? 'Import…' : 'Importer le raster'}</Button></div>
       </div>
+      {rep?.couverture_wilaya != null && <p className="mt-1 text-xs text-gray-600">Le raster couvre {rep.couverture_wilaya} % de la wilaya {rep.wilaya_code}.</p>}
       {dems.length > 0 && (
         <table className="mt-3 w-full text-sm"><tbody>
           {dems.map((d) => (
-            <tr key={d.id} className="border-b last:border-0"><td className="py-1">{d.nom}</td><td className="text-xs">{d.crs} · {d.resolution_m ? `${Number(d.resolution_m).toFixed(0)} m` : ''}</td><td className="text-xs">{d.source}</td>
-              <td className="text-xs">{fmtDate(d.created_at)}</td><td><Button size="sm" variant="ghost" onClick={() => go(() => api(`/referentiels/mnt/${d.id}`, { method: 'DELETE' }))}>Supprimer</Button></td></tr>
+            <tr key={d.id} className="border-b last:border-0"><td className="py-1">{d.nom}</td>
+              <td className="text-xs">{({ mnt: 'MNT', pente: `pente (${d.unite === 'pourcent' ? '%' : '°'})`, exposition: 'exposition' } as any)[d.kind] ?? d.kind}</td>
+              <td className="text-xs">{d.wilaya_code ? `${d.wilaya_code} – ${d.wilaya}` : 'national'}</td>
+              <td className="text-xs">{d.crs} · {d.resolution_m ? `${Number(d.resolution_m).toFixed(0)} m` : ''}</td><td className="text-xs">{d.source}</td>
+              <td className="text-xs">{fmtDate(d.created_at)}</td><td>{(national || d.wilaya_code === user?.wilayaCode) &&
+                <Button size="sm" variant="ghost" onClick={() => go(() => api(`/referentiels/mnt/${d.id}`, { method: 'DELETE' }))}>Supprimer</Button>}</td></tr>
           ))}
         </tbody></table>
       )}
       <div className="mt-3 flex flex-wrap items-end gap-2">
         <Field label="Hauteur d'observation (m)" hint="œil + tour"><input type="number" className={cx(inputCls, 'w-28')} value={obsH} min={0} max={100} onChange={(e) => setObsH(Number(e.target.value))} /></Field>
         <Field label="Hauteur de cible (m)" hint="0 = sol ; 30 = base de fumée"><input type="number" className={cx(inputCls, 'w-28')} value={target} min={0} max={500} onChange={(e) => setTarget(Number(e.target.value))} /></Field>
-        <Button size="sm" disabled={busy || !dems.length} onClick={() => go(() => api('/referentiels/vigies/champ-de-vision', { method: 'POST', body: { observer_height_m: obsH, target_height_m: target } }))}>
+        <Button size="sm" disabled={busy || !dems.some((d) => d.kind === 'mnt')} onClick={() => go(() => api('/referentiels/vigies/champ-de-vision', { method: 'POST', body: { observer_height_m: obsH, target_height_m: target } }))}>
           {busy ? 'Calcul…' : 'Calculer les champs de vision'}</Button>
       </div>
       {rep?.resultats && (

@@ -66,7 +66,7 @@ describe('catalogue de facteurs', () => {
     expect(up.body.objets).toBe(2);
     const mk = (code: string, calcul: string, params = {}) => request(app).post('/api/eclosion/facteurs').set(auth('sig')).send({
       code, nom: code, famille: 'humain', source: { type: 'couche', layer_id: up.body.id }, calcul, params, licence: 'ODbL' });
-    const a = await mk('distance_routes_km', 'distance');
+    const a = await mk('distance_routes_test_km', 'distance');
     expect(a.status).toBe(201);
     const b = await mk('densite_routes_5km', 'densite', { rayon_m: 5000 });
     expect(b.status).toBe(201);

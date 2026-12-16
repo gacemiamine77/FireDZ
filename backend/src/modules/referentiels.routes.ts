@@ -14,7 +14,8 @@ import { z } from 'zod';
 import { ah, HttpError } from '../api/http';
 import { config } from '../config';
 import { one, query, tx } from '../database/pool';
-import { requirePerm } from '../middleware/auth';
+import { requireAnyPerm, requirePerm } from '../middleware/auth';
+import { dataScope, overlapWithWilaya, targetWilaya } from '../services/dataScope';
 import { audit } from '../services/audit';
 import { science } from '../services/science';
 import { readFile } from './history.routes';
@@ -85,14 +86,19 @@ referentielsRouter.get('/', requirePerm('resources.read'), ah(async (_req, res) 
       (SELECT json_build_object('total', count(*), 'champ_calcule', count(viewshed)) FROM lookout_posts) AS vigies`);
   const imports = await query(`SELECT i.id, i.layer, i.filename, i.format, i.mode, i.dry_run, i.report->'resume' AS resume, i.source, i.created_at, u.full_name
                                  FROM reference_imports i LEFT JOIN users u ON u.id = i.user_id ORDER BY i.id DESC LIMIT 30`);
-  const dems = await query(`SELECT id, nom, resolution_m, crs, source, licence, active, created_at, ST_AsGeoJSON(emprise)::json AS emprise FROM dem_sources ORDER BY id DESC`);
+  const dems = await query(`SELECT d.id, d.nom, d.kind, d.unite, d.wilaya_code, w.nom_fr wilaya, d.resolution_m, d.crs, d.source, d.licence, d.active, d.created_at,
+                                   ST_AsGeoJSON(d.emprise)::json AS emprise FROM dem_sources d LEFT JOIN wilayas w ON w.code = d.wilaya_code ORDER BY d.wilaya_code NULLS FIRST, d.kind, d.id DESC`);
   res.json({ ...counts, imports, mnt: dems });
 }));
 
-referentielsRouter.post('/import', requirePerm('referentiels.manage'), upload.single('file'), ah(async (req, res) => {
+referentielsRouter.post('/import', requireAnyPerm('referentiels.manage', 'referentiels.wilaya'), upload.single('file'), ah(async (req, res) => {
   if (!req.file) throw new HttpError(400, 'Fichier manquant (champ « file »)');
   const o = Opts.parse(req.body);
   const L = LAYERS[o.layer as LayerKey];
+  const scope = dataScope(req);
+  if (!scope.national && !['forests', 'sensitive', 'water', 'stations'].includes(o.layer)) {
+    throw new HttpError(403, 'Limites administratives et espace aérien : couches nationales, gérées au niveau central');
+  }
   if (o.mode === 'remplacer_demo' && !L.demo) throw new HttpError(400, 'Cette couche ne contient pas de données de démonstration.');
   if (o.layer === 'stations' && o.mode === 'remplacer_tout')
     throw new HttpError(400, 'Remplacer toutes les stations supprimerait leurs observations : utiliser « Mettre à jour par code » (ou « Remplacer les données de démonstration »).');
@@ -133,8 +139,27 @@ referentielsRouter.post('/import', requirePerm('referentiels.manage'), upload.si
       };
     }
     lignes.push({ ligne: i + 1, statut: err.length ? 'erreur' : 'valide', erreurs: err, nom });
-    if (!err.length) valid.push({ g, nom, categorie, code, props: r.props, ifn });
+    if (!err.length) valid.push({ g, nom, categorie, code, props: r.props, ifn, __ligne: i + 1 });
   });
+  // Compte de wilaya : chaque entité doit toucher le territoire de la wilaya ; codes déjà utilisés ailleurs refusés
+  if (!scope.national && valid.length) {
+    const geoms = valid.map((v) => JSON.stringify({ type: v.g.type, coordinates: v.g.coordinates, geometries: v.g.geometries }));
+    const inside = await query(
+      `SELECT i, ST_Intersects(ST_SetSRID(ST_GeomFromGeoJSON(g), 4326), (SELECT geom FROM wilaya_territories WHERE code = $2)) ok
+         FROM unnest($1::text[]) WITH ORDINALITY AS t(g, i)`, [geoms, scope.wilaya]);
+    const outside = new Set(inside.filter((r) => !r.ok).map((r) => Number(r.i) - 1));
+    const codes = valid.map((v) => v.code).filter(Boolean);
+    const foreign = L.table === 'forest_massifs' || L.table === 'weather_stations' ? new Set((await query(
+      `SELECT ${L.table === 'forest_massifs' ? 'code_ifn' : 'code'} c FROM ${L.table} WHERE ${L.table === 'forest_massifs' ? 'code_ifn' : 'code'} = ANY($1)
+          AND COALESCE(wilaya_code, 0) <> $2`, [codes, scope.wilaya])).map((r) => r.c)) : new Set();
+    for (let k = valid.length - 1; k >= 0; k--) {
+      const why = outside.has(k) ? `hors de votre wilaya (${scope.wilaya})` : valid[k].code && foreign.has(valid[k].code) ? `code « ${valid[k].code} » déjà utilisé par une autre wilaya` : null;
+      if (!why) continue;
+      const l = lignes.find((x) => x.ligne === valid[k].__ligne);
+      if (l) { l.statut = 'erreur'; l.erreurs.push(why); }
+      valid.splice(k, 1);
+    }
+  }
   const resume = { lues: records.length, valides: valid.length, erreurs: records.length - valid.length };
 
   let importId: number | null = null;
@@ -147,8 +172,10 @@ referentielsRouter.post('/import', requirePerm('referentiels.manage'), upload.si
         [o.layer, req.file!.originalname, format, o.mode, src, o.licence ?? null, req.user!.id], c);
       importId = imp!.id;
       if ((o.mode === 'remplacer_demo' || o.mode === 'remplacer_tout') && o.layer !== 'wilayas') {
-        const where = o.mode === 'remplacer_demo' ? 'WHERE is_demo' : '';
-        removed = (await c.query(`DELETE FROM ${L.table} ${where}`)).rowCount ?? 0;
+        const conds = [o.mode === 'remplacer_demo' ? 'is_demo' : 'TRUE'];
+        const params: unknown[] = [];
+        if (!scope.national) { params.push(scope.wilaya); conds.push(`ST_Intersects(geom, (SELECT geom FROM wilaya_territories WHERE code = $1))`); }
+        removed = (await c.query(`DELETE FROM ${L.table} WHERE ${conds.join(' AND ')}`, params)).rowCount ?? 0;
       }
       const geo = (x: any) => `ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(${x}),4326))`;
       for (const v of valid) {
@@ -229,9 +256,19 @@ referentielsRouter.post('/import', requirePerm('referentiels.manage'), upload.si
 // ---------------------------------------------------------------- MNT et champ de vision des vigies
 const demDir = () => { const d = path.join(config.uploadDir, 'dem'); fs.mkdirSync(d, { recursive: true }); return d; };
 
-referentielsRouter.post('/mnt', requirePerm('referentiels.manage'), demUpload.single('file'), ah(async (req, res) => {
+referentielsRouter.post('/mnt', requireAnyPerm('referentiels.manage', 'referentiels.wilaya'), demUpload.single('file'), ah(async (req, res) => {
   if (!req.file) throw new HttpError(400, 'Fichier GeoTIFF manquant (champ « file »)');
-  if (!/\.(tif|tiff)$/i.test(req.file.originalname)) { fs.rmSync(req.file.path, { force: true }); throw new HttpError(400, 'Format attendu : GeoTIFF (.tif)'); }
+  const cleanup = () => fs.rmSync(req.file!.path, { force: true });
+  const b = z.object({
+    kind: z.enum(['mnt', 'pente', 'exposition']).default('mnt'), unite: z.enum(['degres', 'pourcent']).optional(),
+    wilaya_code: z.coerce.number().int().min(1).max(58).optional(), nom: z.string().max(120).optional(),
+    source: z.string().max(200).optional(), licence: z.string().max(200).optional(),
+  }).safeParse(req.body);
+  if (!b.success) { cleanup(); throw new HttpError(400, b.error.issues.map((i) => i.message).join(' ; ')); }
+  if (b.data.kind === 'pente' && !b.data.unite) { cleanup(); throw new HttpError(400, 'Raster de pente : préciser l\'unité (degrés ou pourcentage)'); }
+  if (!/\.(tif|tiff)$/i.test(req.file.originalname)) { cleanup(); throw new HttpError(400, 'Format attendu : GeoTIFF (.tif)'); }
+  let scope, wilaya: number | null;
+  try { scope = dataScope(req); wilaya = targetWilaya(scope, b.data.wilaya_code); } catch (e) { cleanup(); throw e; }
   const dest = path.join(demDir(), `${Date.now()}_${req.file.originalname.replace(/[^\w.-]/g, '_')}`);
   fs.renameSync(req.file.path, dest);
   let info: any;
@@ -242,16 +279,25 @@ referentielsRouter.post('/mnt', requirePerm('referentiels.manage'), demUpload.si
     throw e;
   }
   const [w, s, e, n] = info.bounds_4326;
+  if (wilaya) {
+    const ov = await overlapWithWilaya(wilaya, [w, s, e, n]);
+    if (!ov.touche) { fs.rmSync(dest, { force: true }); throw new HttpError(400, `Le raster ne recouvre pas la wilaya ${wilaya} (emprise ${[w, s, e, n].map((x: number) => x.toFixed(3)).join(', ')}) : coordonnées ou projection à vérifier`); }
+    info.couverture_wilaya = Math.round(ov.couvre * 1000) / 10;
+  }
   const row = await one(
-    `INSERT INTO dem_sources (nom, path, emprise, resolution_m, crs, source, licence, uploaded_by)
-     VALUES ($1,$2,ST_MakeEnvelope($3,$4,$5,$6,4326),$7,$8,$9,$10,$11) RETURNING id`,
-    [req.body.nom || req.file.originalname, path.resolve(dest), w, s, e, n, info.resolution_m, info.crs, req.body.source || null, req.body.licence || null, req.user!.id]);
-  await audit(req, 'referentiels.mnt', 'dem_sources', String(row!.id), info);
-  res.status(201).json({ id: row!.id, ...info });
+    `INSERT INTO dem_sources (nom, path, emprise, resolution_m, crs, source, licence, uploaded_by, kind, unite, wilaya_code)
+     VALUES ($1,$2,ST_MakeEnvelope($3,$4,$5,$6,4326),$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+    [b.data.nom || req.file.originalname, path.resolve(dest), w, s, e, n, info.resolution_m, info.crs, b.data.source || null, b.data.licence || null, req.user!.id,
+     b.data.kind, b.data.kind === 'pente' ? b.data.unite : null, wilaya]);
+  // les facteurs de relief seront recalculés avec ce raster
+  await query(`UPDATE risk_factors SET statut = 'a_calculer' WHERE source->>'type' = 'relief' AND NOT dynamique`);
+  await audit(req, 'referentiels.mnt', 'dem_sources', String(row!.id), { ...info, kind: b.data.kind, wilaya });
+  res.status(201).json({ id: row!.id, kind: b.data.kind, wilaya_code: wilaya, ...info });
 }));
 
 /** Calcule le champ de vision de chaque poste de vigie couvert par un MNT actif. */
-referentielsRouter.post('/vigies/champ-de-vision', requirePerm('referentiels.manage'), ah(async (req, res) => {
+referentielsRouter.post('/vigies/champ-de-vision', requireAnyPerm('referentiels.manage', 'referentiels.wilaya'), ah(async (req, res) => {
+  const scope = dataScope(req);
   const b = z.object({
     target_height_m: z.number().min(0).max(500).default(0),
     observer_height_m: z.number().min(0).max(100).optional(),
@@ -260,8 +306,9 @@ referentielsRouter.post('/vigies/champ-de-vision', requirePerm('referentiels.man
   }).parse(req.body ?? {});
   const posts = await query(
     `SELECT l.id, l.nom, ST_X(l.geom) lon, ST_Y(l.geom) lat, l.visibility_radius_km,
-            (SELECT d.id FROM dem_sources d WHERE d.active AND ST_Contains(d.emprise, l.geom) ORDER BY d.resolution_m ASC NULLS LAST, d.id DESC LIMIT 1) AS dem_id
-       FROM lookout_posts l WHERE ($1::uuid[] IS NULL OR l.id = ANY($1::uuid[]))`, [b.lookout_ids ?? null]);
+            (SELECT d.id FROM dem_sources d WHERE d.active AND d.kind = 'mnt' AND ST_Contains(d.emprise, l.geom)
+              ORDER BY (d.wilaya_code IS NOT DISTINCT FROM l.wilaya_code) DESC, d.resolution_m ASC NULLS LAST, d.id DESC LIMIT 1) AS dem_id
+       FROM lookout_posts l WHERE ($1::uuid[] IS NULL OR l.id = ANY($1::uuid[])) AND ($2::int IS NULL OR l.wilaya_code = $2)`, [b.lookout_ids ?? null, scope.wilaya]);
   const byDem = new Map<number, any[]>();
   const sansMnt: string[] = [];
   for (const p of posts) {
@@ -291,7 +338,10 @@ referentielsRouter.post('/vigies/champ-de-vision', requirePerm('referentiels.man
   res.json({ resultats, sans_mnt: sansMnt, remarque: sansMnt.length ? 'Ces postes ne sont couverts par aucun MNT actif : leur couverture reste le cercle théorique.' : undefined });
 }));
 
-referentielsRouter.delete('/mnt/:id', requirePerm('referentiels.manage'), ah(async (req, res) => {
+referentielsRouter.delete('/mnt/:id', requireAnyPerm('referentiels.manage', 'referentiels.wilaya'), ah(async (req, res) => {
+  const scope = dataScope(req);
+  const own = await one('SELECT wilaya_code FROM dem_sources WHERE id = $1', [Number(req.params.id)]);
+  if (own && !scope.national && own.wilaya_code !== scope.wilaya) throw new HttpError(403, 'Raster d\'une autre wilaya (ou national) : suppression réservée à son responsable');
   // Les champs de vision calculés sur ce MNT redeviennent des cercles théoriques
   await query('UPDATE lookout_posts SET viewshed = NULL, viewshed_area_km2 = NULL, viewshed_computed_at = NULL WHERE viewshed_dem_id = $1', [Number(req.params.id)]);
   const d = await one('DELETE FROM dem_sources WHERE id = $1 RETURNING path', [Number(req.params.id)]);

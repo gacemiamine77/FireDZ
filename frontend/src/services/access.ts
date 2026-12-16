@@ -26,7 +26,7 @@ export const ROUTE_ACCESS: Record<string, (can: Can) => boolean> = {
 export const ADMIN_TABS: { key: string; label: string; visible: (can: Can) => boolean }[] = [
   { key: 'supervision', label: 'Supervision et démonstration', visible: (can) => any(can, 'settings.manage', 'demo.run') },
   { key: 'moteurs', label: 'Moteurs scientifiques', visible: (can) => any(can, 'settings.manage', 'risk.manage') },
-  { key: 'referentiels', label: 'Référentiels et relief', visible: (can) => can('referentiels.manage') },
+  { key: 'referentiels', label: 'Référentiels et relief', visible: (can) => can('referentiels.manage') || can('referentiels.wilaya') },
   { key: 'donnees', label: 'Sauvegarde et réinitialisation', visible: (can) => can('data.reset') },
   { key: 'combustibles', label: 'Carte des combustibles', visible: (can) => can('referentiels.manage') || can('risk.manage') },
   { key: 'cles', label: 'Clés d\'API', visible: (can) => can('connectors.manage') },

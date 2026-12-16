@@ -72,7 +72,7 @@ function Maps() {
 
 // --------------------------------------------------------------- facteurs
 function Factors() {
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const d = useData(() => api('/eclosion/facteurs'), []);
   const [edit, setEdit] = useState<any | null>(null);
   const [view, setView] = useState<any | null>(null);
@@ -81,6 +81,7 @@ function Factors() {
   useRealtime('layers:refresh', () => d.reload());
   if (!d.data) return <ErrorMsg error={d.error} />;
   const manage = can('risk.manage');
+  const wilayaData = !manage && can('referentiels.wilaya');
   const byFam = Object.entries(FAMILLES).map(([k, l]) => [k, l, d.data.facteurs.filter((f: any) => f.famille === k)] as const).filter(([, , l]) => l.length);
   const run = async (p: Promise<any>) => { setErr(null); try { await p; d.reload(); } catch (e) { setErr(e); } };
   return (
@@ -90,6 +91,7 @@ function Factors() {
         {manage && <><Button size="sm" onClick={() => setEdit({ code: '', nom: '', famille: 'humain', source: { type: 'couche' }, calcul: 'distance', params: {}, actif: true })}>Ajouter un facteur</Button>
           <Button size="sm" variant="secondary" onClick={() => setImp(true)}>Importer une couche (routes, lignes électriques, décharges…)</Button>
           <Button size="sm" variant="secondary" onClick={() => run(api('/eclosion/facteurs/calculer-tout', { body: {} }))}>Calculer les facteurs en attente</Button></>}
+        {wilayaData && <Button size="sm" onClick={() => setImp(true)}>Fournir une couche de ma wilaya (routes, lignes électriques, décharges…)</Button>}
       </div>
       <ErrorMsg error={err} />
       {byFam.map(([k, l, list]) => (
@@ -110,11 +112,12 @@ function Factors() {
         </Card>))}
       {d.data.couches.length > 0 && <Card title="Couches importées">
         <table className="w-full text-xs"><tbody>{d.data.couches.map((c: any) => (
-          <tr key={c.id} className="border-b border-gray-100"><td className="py-1"><b>{c.nom}</b></td><td>{c.type_geom}, {c.nb_objets} objet(s)</td><td>{[c.source, c.date_donnees, c.licence].filter(Boolean).join(' · ')}</td>
-            <td className="text-right">{manage && <Button size="sm" variant="ghost" onClick={() => run(api(`/eclosion/couches/${c.id}`, { method: 'DELETE' }))}>Supprimer</Button>}</td></tr>))}</tbody></table>
+          <tr key={c.id} className="border-b border-gray-100"><td className="py-1"><b>{c.nom}</b>{c.theme && <span className="ms-1 rounded bg-gray-100 px-1 text-[10px]">thème {c.theme}</span>}</td>
+            <td>{c.wilaya_code ? `wilaya ${c.wilaya_code} – ${c.wilaya}` : 'nationale'}</td><td>{c.type_geom}, {c.nb_objets} objet(s)</td><td>{[c.source, c.date_donnees, c.licence].filter(Boolean).join(' · ')}</td>
+            <td className="text-right">{(manage || (wilayaData && c.wilaya_code === user?.wilayaCode)) && <Button size="sm" variant="ghost" onClick={() => run(api(`/eclosion/couches/${c.id}`, { method: 'DELETE' }))}>Supprimer</Button>}</td></tr>))}</tbody></table>
       </Card>}
       {edit && <FactorModal f={edit} data={d.data} onClose={() => setEdit(null)} onDone={() => { setEdit(null); d.reload(); }} />}
-      {imp && <ImportModal onClose={() => setImp(false)} onDone={() => { setImp(false); d.reload(); }} />}
+      {imp && <ImportModal themes={d.data.themes ?? []} national={manage} onClose={() => setImp(false)} onDone={() => { setImp(false); d.reload(); }} />}
       {view && <GridModal f={view} onClose={() => setView(null)} />}
     </div>
   );
@@ -123,9 +126,10 @@ const fmtN = (v: number) => (Math.abs(v) >= 100 ? Math.round(v).toString() : Mat
 function srcLabel(f: any, data: any) {
   const s = f.source;
   if (s.type === 'couche') return `couche « ${f.couche ?? s.layer_id} »`;
+  if (s.type === 'theme') return `thème « ${s.theme} » (couches des wilayas : ${data.couches.filter((c: any) => c.theme === s.theme).length})`;
   if (s.type === 'table') return data.tables[s.table]?.label ?? s.table;
   if (s.type === 'occupation_sol') return `occupation du sol, classes ${s.classes.join(', ')}`;
-  return ({ cote: 'trait de côte', relief: `MNT (${s.variable})`, meteo: `stations (${s.variable})`, calendrier: `calendrier (${s.variable})`, historique: 'départs antérieurs' } as any)[s.type] ?? s.type;
+  return ({ cote: 'trait de côte', relief: `relief des wilayas (${s.variable})`, meteo: `stations (${s.variable})`, calendrier: `calendrier (${s.variable})`, historique: 'départs antérieurs' } as any)[s.type] ?? s.type;
 }
 
 function FactorModal({ f, data, onClose, onDone }: { f: any; data: any; onClose: () => void; onDone: () => void }) {
@@ -152,9 +156,10 @@ function FactorModal({ f, data, onClose, onDone }: { f: any; data: any; onClose:
         <Field label="Nom"><input className={inputCls} value={v.nom} onChange={(e) => setV({ ...v, nom: e.target.value })} /></Field>
         <Field label="Famille"><select className={inputCls} value={v.famille} onChange={(e) => setV({ ...v, famille: e.target.value })}>{Object.entries(FAMILLES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
         <Field label="Source">
-          <select className={inputCls} value={t === 'couche' ? `couche:${v.source.layer_id ?? ''}` : t === 'table' ? `table:${v.source.table}` : t} onChange={(e) => {
+          <select className={inputCls} value={t === 'couche' ? `couche:${v.source.layer_id ?? ''}` : t === 'theme' ? `theme:${v.source.theme}` : t === 'table' ? `table:${v.source.table}` : t} onChange={(e) => {
             const x = e.target.value;
-            if (x.startsWith('couche:')) setSrc({ type: 'couche', layer_id: Number(x.slice(7)) });
+            if (x.startsWith('theme:')) setSrc({ type: 'theme', theme: x.slice(6) });
+            else if (x.startsWith('couche:')) setSrc({ type: 'couche', layer_id: Number(x.slice(7)) });
             else if (x.startsWith('table:')) setSrc({ type: 'table', table: x.slice(6) });
             else if (x === 'occupation_sol') setSrc({ type: 'occupation_sol', classes: [40] });
             else if (x === 'relief') setSrc({ type: 'relief', variable: 'altitude' });
@@ -162,17 +167,19 @@ function FactorModal({ f, data, onClose, onDone }: { f: any; data: any; onClose:
             else if (x === 'calendrier') setSrc({ type: 'calendrier', variable: 'mois' });
             else setSrc({ type: x });
           }}>
+            <optgroup label="Thèmes (couches fournies par les wilayas, réunies)">{(data.themes ?? []).map((th: string) => <option key={th} value={`theme:${th}`}>{th}</option>)}</optgroup>
             <optgroup label="Couches importées">{data.couches.map((c: any) => <option key={c.id} value={`couche:${c.id}`}>{c.nom} ({c.type_geom})</option>)}</optgroup>
             <optgroup label="Référentiels">{Object.entries(data.tables).map(([k, x]: any) => <option key={k} value={`table:${k}`}>{x.label}</option>)}<option value="cote">Trait de côte</option></optgroup>
-            <optgroup label="Rasters"><option value="occupation_sol">Occupation du sol (ESA WorldCover)</option><option value="relief">Relief (MNT importé)</option></optgroup>
+            <optgroup label="Rasters"><option value="occupation_sol">Occupation du sol (ESA WorldCover)</option><option value="relief">Relief (MNT, pente, exposition des wilayas)</option></optgroup>
             <optgroup label="Du jour"><option value="meteo">Météo des stations</option><option value="calendrier">Calendrier</option><option value="historique">Départs antérieurs</option></optgroup>
           </select></Field>
         {t === 'occupation_sol' && <Field label="Classes WorldCover (virgules)" hint="10 arbres, 20 arbustes, 30 herbacées, 40 cultures, 50 bâti, 60 sol nu"><input className={inputCls} value={v.source.classes.join(',')} onChange={(e) => setV({ ...v, source: { ...v.source, classes: e.target.value.split(',').map((x) => Number(x.trim())).filter(Boolean) } })} /></Field>}
-        {t === 'relief' && <Field label="Variable"><select className={inputCls} value={v.source.variable} onChange={(e) => setV({ ...v, source: { ...v.source, variable: e.target.value } })}><option value="altitude">Altitude</option><option value="pente">Pente</option></select></Field>}
+        {t === 'relief' && <Field label="Variable"><select className={inputCls} value={v.source.variable} onChange={(e) => setV({ ...v, source: { ...v.source, variable: e.target.value } })}><option value="altitude">Altitude</option><option value="pente">Pente</option>
+          <option value="exposition_nord">Exposition nord (cos : +1 nord, −1 sud)</option><option value="exposition_est">Exposition est (sin : +1 est, −1 ouest)</option></select></Field>}
         {t === 'meteo' && <Field label="Variable"><select className={inputCls} value={v.source.variable} onChange={(e) => setV({ ...v, source: { ...v.source, variable: e.target.value } })}>{['fwi', 'isi', 'dc', 'jours_sans_pluie'].map((x) => <option key={x}>{x}</option>)}</select></Field>}
         {t === 'calendrier' && <Field label="Variable"><select className={inputCls} value={v.source.variable} onChange={(e) => setV({ ...v, source: { ...v.source, variable: e.target.value } })}>{[['mois', 'Mois'], ['fin_de_semaine', 'Vendredi ou samedi'], ['jour_ferie', 'Jour férié'], ['moisson', 'Période de moisson'], ['ecobuage', 'Période d\'écobuage']].map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select></Field>}
         {!dyn && <Field label="Calcul"><select className={inputCls} value={v.calcul} onChange={(e) => setV({ ...v, calcul: e.target.value })} disabled={['occupation_sol', 'relief', 'cote'].includes(t)}>
-          {(['couche', 'table'].includes(t) ? ['distance', 'densite', 'part_surface', 'attribut'] : [v.calcul]).map((c) => <option key={c} value={c}>{CALCUL[c]}</option>)}</select></Field>}
+          {(['couche', 'theme', 'table'].includes(t) ? ['distance', 'densite', 'part_surface', 'attribut'] : [v.calcul]).map((c) => <option key={c} value={c}>{CALCUL[c]}</option>)}</select></Field>}
         {['densite', 'part_surface'].includes(v.calcul) && <Field label="Rayon (m)" hint="0 = la cellule seule"><input type="number" className={inputCls} value={v.params?.rayon_m ?? ''} onChange={(e) => setV({ ...v, params: { ...v.params, rayon_m: e.target.value } })} /></Field>}
         {v.calcul === 'attribut' && <Field label="Champ numérique"><input className={inputCls} value={v.params?.champ ?? ''} onChange={(e) => setV({ ...v, params: { ...v.params, champ: e.target.value } })} /></Field>}
         <Field label="Source des données"><input className={inputCls} value={v.source_donnees ?? ''} onChange={(e) => setV({ ...v, source_donnees: e.target.value })} /></Field>
@@ -188,8 +195,9 @@ function FactorModal({ f, data, onClose, onDone }: { f: any; data: any; onClose:
   );
 }
 
-function ImportModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const [v, setV] = useState({ nom: '', source: '', licence: '', date_donnees: '' });
+function ImportModal({ themes, national, onClose, onDone }: { themes: string[]; national: boolean; onClose: () => void; onDone: () => void }) {
+  const { user } = useAuth();
+  const [v, setV] = useState({ nom: '', source: '', licence: '', date_donnees: '', theme: '', wilaya_code: user?.wilayaCode ? String(user.wilayaCode) : '', remplacer: 'true' });
   const [file, setFile] = useState<File | null>(null);
   const [r, setR] = useState<any>(null);
   const [err, setErr] = useState<unknown>(null);
@@ -206,13 +214,20 @@ function ImportModal({ onClose, onDone }: { onClose: () => void; onDone: () => v
           Données OpenStreetMap : licence ODbL, mention « © contributeurs OpenStreetMap » obligatoire.</p>
         <Field label="Nom de la couche"><input className={inputCls} value={v.nom} onChange={(e) => setV({ ...v, nom: e.target.value })} /></Field>
         <div className="grid grid-cols-3 gap-2">
+          <Field label="Thème" hint="ex. routes, lignes_electriques, decharges"><input className={inputCls} list="themes-facteurs" value={v.theme} onChange={(e) => setV({ ...v, theme: e.target.value.toLowerCase() })} />
+            <datalist id="themes-facteurs">{[...new Set(['routes', 'lignes_electriques', 'decharges', ...themes])].map((t) => <option key={t} value={t} />)}</datalist></Field>
+          <Field label="Wilaya" hint={national ? 'vide = couche nationale' : 'votre wilaya'}><input type="number" min={1} max={58} className={inputCls} disabled={!national} value={v.wilaya_code} onChange={(e) => setV({ ...v, wilaya_code: e.target.value })} /></Field>
+          <label className="flex items-end gap-2 pb-2 text-xs"><input type="checkbox" checked={v.remplacer === 'true'} onChange={(e) => setV({ ...v, remplacer: String(e.target.checked) })} />Remplacer la couche précédente de ce thème pour cette wilaya</label>
+        </div>
+        {!national && <p className="rounded bg-sky-50 p-2 text-xs text-sky-900">Seuls les objets qui touchent votre wilaya sont conservés. Les facteurs « par thème » réunissent les couches de toutes les wilayas.</p>}
+        <div className="grid grid-cols-3 gap-2">
           <Field label="Source"><input className={inputCls} value={v.source} onChange={(e) => setV({ ...v, source: e.target.value })} /></Field>
           <Field label="Licence"><input className={inputCls} value={v.licence} onChange={(e) => setV({ ...v, licence: e.target.value })} /></Field>
           <Field label="Date des données"><input className={inputCls} value={v.date_donnees} onChange={(e) => setV({ ...v, date_donnees: e.target.value })} /></Field>
         </div>
         <input type="file" accept=".geojson,.json,.kml,.zip,.csv" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
         <ErrorMsg error={err} />
-        {r ? <div className="rounded bg-green-50 p-2 text-xs text-green-800">{r.objets} objet(s) importé(s) ({r.type_geom}){r.rejetes ? `, ${r.rejetes} rejeté(s)` : ''}{r.hors_algerie ? `, ${r.hors_algerie} hors d'Algérie (coordonnées à vérifier)` : ''}. Ajoutez maintenant un facteur qui utilise cette couche.</div>
+        {r ? <div className="rounded bg-green-50 p-2 text-xs text-green-800">{r.objets} objet(s) importé(s) ({r.type_geom}){r.rejetes ? `, ${r.rejetes} rejeté(s)` : ''}{r.hors_wilaya ? `, ${r.hors_wilaya} hors de la wilaya (écartés)` : ''}{r.remplacees ? `, ${r.remplacees} couche(s) précédente(s) remplacée(s)` : ''}. Les facteurs de ce thème sont à recalculer.</div>
           : <div className="flex justify-end"><Button disabled={!file || v.nom.length < 2} onClick={go}>Importer</Button></div>}
       </div>
     </Modal>

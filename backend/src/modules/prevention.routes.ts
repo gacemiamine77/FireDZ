@@ -60,11 +60,12 @@ preventionRouter.get('/overview', requirePerm('alerts.read'), ah(async (req, res
       classes: pc.ref.map.classes, metadata: pc.ref.map.metadata },
     seuil: { foret_seulement: pc.foretSeulement, classe_minimale: pc.minClass, delai_cible_min: pc.settings.delai_cible_min, rayon_enjeux_km: pc.settings.rayon_enjeux_km },
     ponderations: { poids_classe: pc.settings.poids_classe, poids_enjeu: pc.settings.poids_enjeu, facteur_hors_foret: pc.settings.facteur_hors_foret,
-      facteur_non_surveille: pc.settings.facteur_non_surveille, facteur_delai_depasse: pc.settings.facteur_delai_depasse },
+      facteur_non_surveille: pc.settings.facteur_non_surveille, facteur_delai_depasse: pc.settings.facteur_delai_depasse, poids_pente: pc.settings.poids_pente },
+    pente: pc.pente,
     synthese: { ...sum, communes: undefined },
     communes: sum.communes.slice(0, 40),
     cellules_tronquees: pc.truncated,
-    methode: 'Indice de priorisation = poids de classe × (1 + poids_enjeu × enjeux à moins de rayon_enjeux_km) × facteur forêt × facteur surveillance × facteur délai. Pondérations NON calibrées, modifiables dans les paramètres (clé « prevention »).',
+    methode: 'Indice de priorisation = poids de classe × (1 + poids_enjeu × enjeux à moins de rayon_enjeux_km) × facteur forêt × facteur surveillance × facteur délai × (1 + poids_pente × min(1, pente / 30°)). Pondérations NON calibrées, modifiables dans les paramètres (clé « prevention »).',
   });
 }));
 
