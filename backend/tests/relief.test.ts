@@ -202,3 +202,80 @@ describe('rasters de relief de la wilaya', () => {
     expect((await request(app).delete(`/api/referentiels/mnt/${id}`).set(auth('wilaya15'))).status).toBeLessThan(300);
   });
 });
+
+describe('« Recalculer ma wilaya »', () => {
+  it('une nouvelle couche de la wilaya ne bloque pas les cartes : la wilaya est notée « à mettre à jour »', async () => {
+    const d = 0.02;
+    const r = await request(app).post('/api/eclosion/couches').set(auth('wilaya15'))
+      .field('nom', 'Routes W15 v3').field('theme', 'routes').field('remplacer', 'true')
+      .attach('file', lineFC([[[fire.lon - d, fire.lat + d], [fire.lon + d, fire.lat + d]]]), 'routes.geojson');
+    expect(r.status).toBe(201);
+    const f = (await pool.query(`SELECT statut, wilayas_a_recalculer FROM risk_factors WHERE code = 'distance_routes_km'`)).rows[0];
+    expect(f.statut).toBe('calcule');
+    expect(f.wilayas_a_recalculer).toContain(15);
+  });
+
+  it('seules les cellules de la wilaya sont recalculées ; le reste de la grille est conservé', async () => {
+    const fid = (await pool.query(`SELECT id FROM risk_factors WHERE code = 'distance_routes_km'`)).rows[0].id;
+    const before = (await pool.query(`SELECT grid, "values" FROM factor_grids WHERE factor_id = $1`, [fid])).rows[0];
+    const wil = (await pool.query(`SELECT wilayas FROM model_grid_wilayas LIMIT 1`)).rows[0].wilayas as number[];
+    const others = before.values.map((v: any, i: number) => [v, i]).filter(([v, i]: any) => v != null && wil[i] !== 15 && wil[i] > 0).slice(0, 2000);
+
+    const st = await request(app).get('/api/eclosion/recalcul-wilaya').set(auth('wilaya15'));
+    expect(st.body.wilaya).toBe(15);
+    expect(st.body.facteurs.find((x: any) => x.code === 'distance_routes_km').en_attente).toBe(true);
+
+    const r = await request(app).post('/api/eclosion/recalcul-wilaya').set(auth('wilaya15')).send({ attendre: true });
+    expect(r.status).toBe(200);
+    expect(['termine', 'partiel']).toContain(r.body.statut);
+    const fac = r.body.etapes.find((e: any) => e.nom === 'facteurs');
+    expect(fac.detail.find((x: any) => x.facteur === 'Distance aux routes et pistes').statut).toBe('mis_a_jour');
+    expect(r.body.etapes.find((e: any) => e.nom === 'carte_danger').statut).toBe('ok');
+
+    const after = (await pool.query(`SELECT "values", stats FROM factor_grids WHERE factor_id = $1`, [fid])).rows[0];
+    expect(others.every(([v, i]: any) => after.values[i] === v)).toBe(true); // autres wilayas intactes
+    expect(after.stats.note).toMatch(/mise à jour de la wilaya 15/);
+    const g = before.grid;
+    const cell = (lon: number, lat: number) => (g.nrows - 1 - Math.floor((lat - g.south) / g.step)) * g.ncols + Math.floor((lon - g.west) / g.step);
+    expect(after.values[cell(fire.lon, fire.lat + 0.02)]).toBeLessThan(2); // nouvelle route prise en compte
+    const f = (await pool.query(`SELECT statut, wilayas_a_recalculer FROM risk_factors WHERE id = $1`, [fid])).rows[0];
+    expect(f.statut).toBe('calcule');
+    expect(f.wilayas_a_recalculer).not.toContain(15);
+    const job = (await pool.query(`SELECT statut, demande_par_nom FROM wilaya_recalculs ORDER BY id DESC LIMIT 1`)).rows[0];
+    expect(job.statut).toBe(r.body.statut);
+  });
+
+  it('délai minimal entre deux recalculs ; droits', async () => {
+    const again = await request(app).post('/api/eclosion/recalcul-wilaya').set(auth('wilaya15')).send({});
+    expect(again.status).toBe(429);
+    expect((await request(app).post('/api/eclosion/recalcul-wilaya').set(auth('wilaya15')).send({ wilaya_code: 31 })).status).toBe(403);
+    expect((await request(app).post('/api/eclosion/recalcul-wilaya').set(auth('operateur')).send({})).status).toBe(403);
+    // profil national : doit préciser la wilaya
+    expect((await request(app).post('/api/eclosion/recalcul-wilaya').set(auth('admin')).send({})).status).toBe(400);
+  });
+
+  it('relief : nouveau raster de la wilaya → pente mise à jour sur ses cellules uniquement', async () => {
+    if (!science) return;
+    await pool.query(`UPDATE app_settings SET value = '{"intervalle_min": 0}' WHERE key = 'recalcul_wilaya'`);
+    (await import('../src/services/settings')).invalidateSettings();
+    const fid = (await pool.query(`SELECT id FROM risk_factors WHERE code = 'pente_deg'`)).rows[0].id;
+    const before = (await pool.query(`SELECT "values" FROM factor_grids WHERE factor_id = $1`, [fid])).rows[0].values;
+    const p = path.join(os.tmpdir(), `relief_recalc_${Date.now()}.tif`);
+    const { science: sci } = await import('../src/services/science');
+    // crête plus raide et décalée : les pentes de la wilaya changent
+    await sci('/terrain/synthetic-dem', { path: p, lon0: fire.lon, lat0: fire.lat, size: 801, ridge_lon: fire.lon - 0.04 });
+    const up = await request(app).post('/api/referentiels/mnt').set(auth('wilaya15')).field('kind', 'mnt').attach('file', fs.readFileSync(p), 'mnt_w15_v2.tif');
+    expect(up.status).toBe(201);
+    const pend = (await pool.query(`SELECT statut, wilayas_a_recalculer w FROM risk_factors WHERE id = $1`, [fid])).rows[0];
+    expect(pend.statut).toBe('calcule');
+    expect(pend.w).toContain(15);
+    const r = await request(app).post('/api/eclosion/recalcul-wilaya').set(auth('wilaya15')).send({ attendre: true });
+    const fac = r.body.etapes.find((e: any) => e.nom === 'facteurs').detail.find((x: any) => x.facteur.match(/Pente/));
+    expect(fac.statut).toBe('mis_a_jour');
+    const after = (await pool.query(`SELECT "values" FROM factor_grids WHERE factor_id = $1`, [fid])).rows[0].values;
+    const wil = (await pool.query(`SELECT wilayas FROM model_grid_wilayas LIMIT 1`)).rows[0].wilayas as number[];
+    const changed = after.map((v: any, i: number) => (v !== before[i] ? i : -1)).filter((i: number) => i >= 0);
+    expect(changed.length).toBeGreaterThan(0);
+    expect(changed.every((i: number) => wil[i] === 15)).toBe(true);
+  });
+});

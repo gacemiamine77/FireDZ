@@ -9,12 +9,13 @@ import { ah, HttpError, parse } from '../api/http';
 import { one, query, tx } from '../database/pool';
 import { requireAnyPerm, requirePerm } from '../middleware/auth';
 import { dataScope, targetWilaya } from '../services/dataScope';
+import { recalcState, startRecalc } from '../risk/wilayaRecalc';
 import { scopeOf } from '../services/territory';
 import { emit } from '../realtime/io';
 import { audit } from '../services/audit';
 import { getSetting, invalidateSettings } from '../services/settings';
 import { decisionWilaya } from '../services/territory';
-import { computeFactor, currentGrid, gridKey, SOURCE_TABLES } from '../risk/factors';
+import { computeFactor, currentGrid, gridKey, markFactorsStale, SOURCE_TABLES } from '../risk/factors';
 import { occurrenceMap, occurrenceMaps, trainOccurrence } from '../risk/occurrence';
 import { readFile } from './history.routes';
 
@@ -174,7 +175,7 @@ occurrenceRouter.post('/couches', requireAnyPerm('risk.manage', 'referentiels.wi
   }
   if (!n) { await query(`DELETE FROM factor_layers WHERE id = $1`, [layer.id]); throw new HttpError(400, `Aucun objet retenu (${outside} hors de votre wilaya, ${rejected} illisible(s))`); }
   await query(`UPDATE factor_layers SET nb_objets = $2 WHERE id = $1`, [layer.id, n]);
-  if (b.theme) await query(`UPDATE risk_factors SET statut = 'a_calculer' WHERE source->>'type' = 'theme' AND source->>'theme' = $1`, [b.theme]);
+  if (b.theme) await markFactorsStale(`source->>'type' = 'theme' AND source->>'theme' = $1`, [b.theme], wilaya);
   await audit(req, 'eclosion.layer_import', 'factor_layers', String(layer.id), { nom: b.nom, theme: b.theme, wilaya, objets: n, hors_wilaya: outside, rejetes: rejected, remplacees: replaced });
   res.status(201).json({ id: layer.id, type_geom: type, objets: n, rejetes: rejected, hors_wilaya: outside, remplacees: replaced, attributs: attrs, wilaya_code: wilaya });
 }));
@@ -276,4 +277,30 @@ occurrenceRouter.post('/cartes/generer', requirePerm('risk.manage'), ah(async (r
   if (!r.ok) throw new HttpError(422, r.raison ?? 'carte non produite');
   emit('layers:refresh', { kind: 'eclosion' });
   res.status(201).json(r);
+}));
+
+/* ------------------------------------------------------------------ « Recalculer ma wilaya » */
+const recalcTarget = (req: any, requested?: number) => {
+  const scope = dataScope(req, 'risk.manage');
+  const w = targetWilaya(scope, requested);
+  if (!w) throw new HttpError(400, 'Préciser la wilaya (wilaya_code)');
+  return w;
+};
+
+occurrenceRouter.get('/recalcul-wilaya', requireAnyPerm('referentiels.wilaya', 'risk.manage'), ah(async (req, res) => {
+  const q = parse(z.object({ wilaya: z.coerce.number().int().min(1).max(58).optional() }), req.query);
+  res.json(await recalcState(recalcTarget(req, q.wilaya ?? req.user!.wilayaCode ?? undefined)));
+}));
+
+occurrenceRouter.post('/recalcul-wilaya', requireAnyPerm('referentiels.wilaya', 'risk.manage'), ah(async (req, res) => {
+  const b = parse(z.object({ wilaya_code: z.number().int().min(1).max(58).optional(), attendre: z.boolean().default(false) }), req.body ?? {});
+  const w = recalcTarget(req, b.wilaya_code ?? req.user!.wilayaCode ?? undefined);
+  const job = await startRecalc(w, req.user!);
+  await audit(req, 'eclosion.recalcul_wilaya', 'wilaya_recalculs', String(job.id), { wilaya: w });
+  if (b.attendre) {
+    const r = await job.done;
+    return res.json({ id: job.id, wilaya: w, ...r });
+  }
+  job.done.catch(() => undefined);
+  res.status(202).json({ id: job.id, wilaya: w, statut: 'en_cours' });
 }));

@@ -16,6 +16,7 @@ import { config } from '../config';
 import { one, query, tx } from '../database/pool';
 import { requireAnyPerm, requirePerm } from '../middleware/auth';
 import { dataScope, overlapWithWilaya, targetWilaya } from '../services/dataScope';
+import { markFactorsStale } from '../risk/factors';
 import { audit } from '../services/audit';
 import { science } from '../services/science';
 import { readFile } from './history.routes';
@@ -243,6 +244,7 @@ referentielsRouter.post('/import', requireAnyPerm('referentiels.manage', 'refere
       await c.query(`UPDATE reference_imports SET report = $2 WHERE id = $1`, [importId, JSON.stringify({ resume: { ...resume, inserees: inserted, mises_a_jour: updated, supprimees: removed } })]);
     });
     if (o.layer === 'communes' || o.layer === 'wilayas') { await query(`SELECT refresh_wilaya_territories()`); (await import('../services/territory')).invalidateTerritories(); }
+    if (inserted || updated || removed) await markFactorsStale(`source->>'type' = 'table' AND source->>'table' = $1`, [L.table], scope.wilaya);
     await audit(req, 'referentiels.import', 'reference_imports', String(importId), { layer: o.layer, mode: o.mode, ...resume, inserees: inserted, mises_a_jour: updated, supprimees: removed });
   }
   res.json({
@@ -290,7 +292,7 @@ referentielsRouter.post('/mnt', requireAnyPerm('referentiels.manage', 'referenti
     [b.data.nom || req.file.originalname, path.resolve(dest), w, s, e, n, info.resolution_m, info.crs, b.data.source || null, b.data.licence || null, req.user!.id,
      b.data.kind, b.data.kind === 'pente' ? b.data.unite : null, wilaya]);
   // les facteurs de relief seront recalculés avec ce raster
-  await query(`UPDATE risk_factors SET statut = 'a_calculer' WHERE source->>'type' = 'relief' AND NOT dynamique`);
+  await markFactorsStale(`source->>'type' = 'relief'`, [], wilaya);
   await audit(req, 'referentiels.mnt', 'dem_sources', String(row!.id), { ...info, kind: b.data.kind, wilaya });
   res.status(201).json({ id: row!.id, kind: b.data.kind, wilaya_code: wilaya, ...info });
 }));

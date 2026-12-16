@@ -1,4 +1,4 @@
-# Relief (MNT, pente, exposition) et données fournies par les wilayas – v0.16
+# Relief (MNT, pente, exposition) et données fournies par les wilayas – v0.16 / v0.17
 
 ## Principe : chaque wilaya est responsable des données de son territoire
 
@@ -64,6 +64,30 @@ La réponse indique `objets`, `hors_wilaya` et `remplacees`.
 Facteurs ajoutés au catalogue : `exposition_nord`, `exposition_est`, `distance_routes_km`, `densite_routes_2km`, `distance_lignes_electriques_km`, `distance_decharges_km`.
 Ils restent « à calculer » tant que les wilayas n'ont pas fourni les couches ou rasters correspondants.
 
+## « Recalculer ma wilaya » (v0.17)
+
+Qui produit les cartes :
+- La plateforme les calcule automatiquement à chaque cycle, sur une grille nationale, avec une méthode et un modèle uniques. Cela garantit la continuité aux limites des wilayas et la comparabilité pour l'arbitrage des moyens.
+- La wilaya fournit et vérifie les données, et valide le bulletin destiné à sa population.
+- Le modèle d'éclosion, le catalogue des facteurs et les pondérations restent du ressort des profils nationaux.
+
+Après un import, le responsable de wilaya peut relancer les calculs sans attendre le cycle (Administration → Référentiels et relief → « Recalculer ma wilaya »). Le recalcul enchaîne :
+1. Facteurs d'éclosion alimentés par les données des wilayas (relief, thèmes, référentiels, couches de la wilaya) : seules les cellules de SA wilaya sont recalculées, puis fusionnées dans la grille nationale. Les autres wilayas restent inchangées. Les fenêtres de voisinage (densités) tiennent compte d'une marge autour de la wilaya.
+2. FWI observé des deux derniers jours et carte de danger du jour.
+3. FWI prévu et cartes de danger prévues ; une carte reste inchangée si ses données d'entrée n'ont pas bougé.
+4. Cartes de probabilité d'éclosion J0 à J+3 (s'il y a un modèle actif et que le moteur scientifique tourne).
+
+Règles :
+- Un recalcul à la fois par wilaya, avec un délai minimal entre deux demandes (paramètre `recalcul_wilaya.intervalle_min`, 10 min par défaut).
+- Chaque recalcul est journalisé, étape par étape, dans la table `wilaya_recalculs` et dans l'audit.
+- Un facteur qui n'a jamais été calculé au niveau national n'est pas calculé par morceaux : son premier calcul revient à un profil national.
+
+Changement de comportement par rapport à la v0.16 : une donnée importée par une wilaya ne remet plus le facteur entier « à calculer », ce qui bloquait la carte nationale d'éclosion. Le facteur reste utilisable, et la wilaya est notée « à mettre à jour » (colonne `wilayas_a_recalculer`, affichée dans la liste des facteurs). Un calcul national complet efface ces marques. Un import national (sans wilaya) remet toujours le facteur « à calculer ».
+
+API :
+- `GET /api/eclosion/recalcul-wilaya[?wilaya=]` : état, facteurs en attente, dernier recalcul.
+- `POST /api/eclosion/recalcul-wilaya` `{ wilaya_code?, attendre? }` : 202 (en tâche de fond), 409 (déjà en cours), 429 (trop tôt). Un compte de wilaya est limité à sa propre wilaya ; un profil national doit préciser `wilaya_code`.
+
 ## Ce qui a été vérifié et ce qui ne l'a pas été
 
 - Tests automatisés avec des rasters et couches SYNTHÉTIQUES :
@@ -73,5 +97,6 @@ Ils restent « à calculer » tant que les wilayas n'ont pas fourni les couches 
   - facteurs pente et exposition calculés wilaya par wilaya ;
   - pente dans l'indice de prévention ;
   - le moteur de propagation lit le raster de la wilaya et applique la pente par cellule ;
-  - un feu se propage plus de 1,5 fois plus loin en montée qu'en descente (test Python).
+  - un feu se propage plus de 1,5 fois plus loin en montée qu'en descente (test Python) ;
+  - « Recalculer ma wilaya » : seules les cellules de la wilaya changent (routes et pente), facteur toujours utilisable après un import, délai et droits respectés.
 - Non vérifié : un vrai MNT de wilaya (taille, projection Nord Sahara / UTM, valeurs « nodata » particulières). À contrôler au premier import réel.

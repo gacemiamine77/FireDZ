@@ -103,7 +103,8 @@ function Factors() {
                   {f.description && <div className="text-gray-500">{f.description}</div>}</td>
                 <td>{srcLabel(f, d.data)}{(f.source_donnees || f.licence || f.date_donnees) && <div className="text-[10px] text-gray-500">{[f.source_donnees, f.date_donnees, f.licence].filter(Boolean).join(' · ')}</div>}</td>
                 <td>{CALCUL[f.calcul]}{f.params?.rayon_m ? ` (${f.params.rayon_m / 1000} km)` : ''}{f.params?.champ ? ` « ${f.params.champ} »` : ''}</td>
-                <td><span className={cx('rounded px-1', STATUT[f.statut]?.[1])}>{STATUT[f.statut]?.[0]}</span>{f.erreur && <div className="max-w-xs text-[10px] text-red-700">{f.erreur}</div>}</td>
+                <td><span className={cx('rounded px-1', STATUT[f.statut]?.[1])}>{STATUT[f.statut]?.[0]}</span>
+                  {f.wilayas_a_recalculer?.length > 0 && <div className="text-[10px] text-amber-700" title="Données de ces wilayas modifiées : leurs cellules seront mises à jour par « Recalculer ma wilaya » ou par un calcul national">à mettre à jour : wilaya(s) {f.wilayas_a_recalculer.join(', ')}</div>}{f.erreur && <div className="max-w-xs text-[10px] text-red-700">{f.erreur}</div>}</td>
                 <td>{f.stats ? <button className="text-forest-700 underline" onClick={() => setView(f)}>{fmtN(f.stats.min)} – {fmtN(f.stats.max)}</button> : '—'}</td>
                 <td className="whitespace-nowrap text-right">{manage && <>
                   {!f.dynamique && <Button size="sm" variant="ghost" onClick={() => run(api(`/eclosion/facteurs/${f.id}/calculer`, { body: {} }))}>Calculer</Button>}

@@ -251,6 +251,9 @@ Le résumé d'entrée d'une simulation (`inputs_summary.vent`) conserve la séri
 | POST | `/referentiels/import` | idem | compte de wilaya : massifs, enjeux, points d'eau, stations ; objets hors wilaya refusés ; « remplacer » limité à la wilaya |
 | POST | `/eclosion/couches` | `risk.manage` ou `referentiels.wilaya` | `theme`, `wilaya_code`, `remplacer` ; réponse `objets`, `hors_wilaya`, `remplacees` |
 
+| GET | `/eclosion/recalcul-wilaya` | `referentiels.wilaya` ou `risk.manage` | état du recalcul de la wilaya (v0.17) |
+| POST | `/eclosion/recalcul-wilaya` | idem | `{ wilaya_code?, attendre? }` : facteurs (cellules de la wilaya), FWI, cartes ; 409 en cours, 429 trop tôt |
+
 Source de facteur `{ "type": "theme", "theme": "routes" }` : toutes les couches de ce thème. Source relief : `variable` ∈ altitude, pente, exposition_nord, exposition_est.
 `GET /prevention/overview` renvoie `pente` (disponibilité) et `ponderations.poids_pente`.
 

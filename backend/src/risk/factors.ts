@@ -109,13 +109,35 @@ function windowSum(g: GridDef, cellVals: Float64Array, rayonM: number, mode: 'me
   return { out, areaKm2: (offs.length * dx * dy) / 1e6 };
 }
 
-/** Calcule et enregistre la grille d'un facteur statique. */
-export async function computeFactor(factorId: number) {
+/** Cellules de la wilaya, et cellules utiles au calcul (wilaya + marge de voisinage pour les fenêtres). */
+function wilayaCells(g: GridDef, wil: (number | null)[], w: number, maskIdx: number[], marginM: number) {
+  const sel = maskIdx.filter((i) => wil[i] === w);
+  const k = Math.ceil(marginM / (g.step * 90_000)) + 1;
+  const near = new Uint8Array(g.ncols * g.nrows);
+  for (const i of sel) {
+    const r = Math.floor(i / g.ncols), c = i % g.ncols;
+    for (let a = -k; a <= k; a++) for (let b = -k; b <= k; b++) {
+      const rr = r + a, cc = c + b;
+      if (rr >= 0 && cc >= 0 && rr < g.nrows && cc < g.ncols) near[rr * g.ncols + cc] = 1;
+    }
+  }
+  return { sel, work: maskIdx.filter((i) => near[i]) };
+}
+
+/**
+ * Calcule et enregistre la grille d'un facteur statique.
+ * Avec `wilaya` : mise à jour PARTIELLE – seules les cellules de cette wilaya sont recalculées puis fusionnées
+ * dans la grille nationale existante (les autres wilayas sont conservées telles quelles).
+ */
+export async function computeFactor(factorId: number, opts: { wilaya?: number } = {}) {
   const f = await one(`SELECT * FROM risk_factors WHERE id = $1`, [factorId]);
   if (!f) throw new Error('Facteur introuvable');
   if (f.dynamique) return { dynamique: true };
   const g = await currentGrid();
-  await query(`UPDATE risk_factors SET statut = 'en_cours', erreur = NULL WHERE id = $1`, [factorId]);
+  const partial = opts.wilaya ?? null;
+  const previous = partial ? await one(`SELECT "values" FROM factor_grids WHERE factor_id = $1 AND grid_key = $2 AND grid = $3::jsonb`, [factorId, gridKey(g), JSON.stringify(g)]) : null;
+  if (partial && !previous) return { statut: 'ignore', raison: 'facteur jamais calculé sur la grille nationale actuelle : premier calcul à faire par un profil national' };
+  if (!partial) await query(`UPDATE risk_factors SET statut = 'en_cours', erreur = NULL WHERE id = $1`, [factorId]);
   const client = await pool.connect();
   const full = new Float64Array(g.ncols * g.nrows).fill(NaN);
   let note = '';
@@ -123,6 +145,14 @@ export async function computeFactor(factorId: number) {
     await client.query('BEGIN');
     const m = await cellsTable(client, g);
     const src = f.source, p = f.params ?? {};
+    let sel = m.idx;
+    if (partial) {
+      const ws = wilayaCells(g, await gridWilayas(g), partial, m.idx, Number(p.rayon_m ?? 0));
+      if (!ws.sel.length) throw new Error(`Aucune cellule de la grille dans la wilaya ${partial}`);
+      sel = ws.sel;
+      m.idx = ws.work;
+      await client.query(`DELETE FROM tmp_cells WHERE NOT (idx = ANY($1::int[]))`, [ws.work]);
+    }
     if (['couche', 'theme', 'table', 'cote'].includes(src.type)) {
       const params: unknown[] = [];
       const s = sourceSql(src, params);
@@ -192,12 +222,22 @@ export async function computeFactor(factorId: number) {
       };
       for (const [w, list] of byW) {
         if (w === null) continue;
-        await run(m.idx.filter((i) => wil[i] === w), list, `wilaya ${w}`);
+        if (partial && w !== partial) continue;
+        await run((partial ? sel : m.idx).filter((i) => wil[i] === w), list, `wilaya ${w}`);
       }
-      if (byW.has(null)) await run(m.idx.filter((i) => !done.has(i)), byW.get(null)!, 'rasters nationaux');
+      if (byW.has(null)) await run((partial ? sel : m.idx).filter((i) => !done.has(i)), byW.get(null)!, 'rasters nationaux');
       note = `${parts.join(' ; ')}${note}`;
         } else {
       throw new Error(`Source ${src.type} inconnue`);
+    }
+    if (partial) {
+      // fusion : grille nationale existante, cellules de la wilaya remplacées
+      const merged = new Float64Array(g.ncols * g.nrows).fill(NaN);
+      (previous!.values as (number | null)[]).forEach((v, i) => { merged[i] = v == null ? NaN : Number(v); });
+      for (const i of sel) merged[i] = full[i];
+      full.set(merged);
+      note = `mise à jour de la wilaya ${partial} (${sel.filter((i) => Number.isFinite(full[i])).length}/${sel.length} cellules)${note ? ` – ${note}` : ''}`;
+      m.idx = maskCells(g).idx;
     }
     const vals = m.idx.map((i) => full[i]).filter(Number.isFinite);
     if (!vals.length) throw new Error(`Aucune valeur calculée${note ? ` (${note})` : ''}`);
@@ -210,15 +250,33 @@ export async function computeFactor(factorId: number) {
       `INSERT INTO factor_grids (factor_id, grid_key, grid, "values", stats, version) VALUES ($1,$2,$3,$4,$5,$6)
        ON CONFLICT (factor_id, grid_key) DO UPDATE SET grid = EXCLUDED.grid, "values" = EXCLUDED."values", stats = EXCLUDED.stats, version = EXCLUDED.version, computed_at = now()`,
       [factorId, gridKey(g), g, Array.from(full, (v) => (Number.isFinite(v) ? Math.round(v * 10000) / 10000 : null)), stats, version]);
-    await client.query(`UPDATE risk_factors SET statut = 'calcule', erreur = NULL, updated_at = now() WHERE id = $1`, [factorId]);
+    if (partial) {
+      await client.query(`UPDATE risk_factors SET wilayas_a_recalculer = array_remove(wilayas_a_recalculer, $2::smallint), updated_at = now() WHERE id = $1`, [factorId, partial]);
+    } else {
+      await client.query(`UPDATE risk_factors SET statut = 'calcule', erreur = NULL, wilayas_a_recalculer = '{}', updated_at = now() WHERE id = $1`, [factorId]);
+    }
     await client.query('COMMIT');
-    return { statut: 'calcule', stats };
+    return { statut: partial ? 'mis_a_jour' : 'calcule', stats };
   } catch (e: any) {
     await client.query('ROLLBACK').catch(() => undefined);
+    if (partial) return { statut: 'erreur', erreur: String(e.message ?? e) }; // la grille nationale reste inchangée
     await query(`UPDATE risk_factors SET statut = 'erreur', erreur = $2, updated_at = now() WHERE id = $1`, [factorId, String(e.message ?? e).slice(0, 500)]);
     return { statut: 'erreur', erreur: String(e.message ?? e) };
   } finally {
     client.release();
+  }
+}
+
+/**
+ * Données d'une wilaya modifiées : les facteurs concernés restent utilisables, la wilaya est notée « à mettre à jour ».
+ * Données nationales (wilaya null) : le facteur entier est à recalculer.
+ */
+export async function markFactorsStale(where: string, params: unknown[], wilaya: number | null) {
+  if (wilaya) {
+    await query(`UPDATE risk_factors SET wilayas_a_recalculer = array_append(array_remove(wilayas_a_recalculer, $${params.length + 1}::smallint), $${params.length + 1}::smallint)
+                  WHERE NOT dynamique AND (${where})`, [...params, wilaya]);
+  } else {
+    await query(`UPDATE risk_factors SET statut = 'a_calculer' WHERE NOT dynamique AND (${where})`, params);
   }
 }
 

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../../services/api';
 import { useAuth } from '../../services/auth';
 import { Button, Card, cx, ErrorMsg, Field, fmtDate, inputCls, useData } from '../../components/ui';
@@ -30,6 +30,7 @@ export default function ReferentielsPanel() {
   return (
     <div className="space-y-3">
       <ErrorMsg error={s.error} />
+      {can('referentiels.wilaya') && !can('referentiels.manage') && <RecalcCard />}
       {x && (
         <Card title="Contenu actuel des référentiels">
           <div className="grid gap-2 text-sm md:grid-cols-2">
@@ -62,6 +63,76 @@ export default function ReferentielsPanel() {
       )}
     </div>
   );
+}
+
+const ETAPES: Record<string, string> = {
+  facteurs: 'Facteurs d\'éclosion (cellules de la wilaya)', fwi_observe: 'FWI observé', carte_danger: 'Carte de danger du jour',
+  fwi_prevu: 'FWI prévu', cartes_danger_prevues: 'Cartes de danger prévues', cartes_eclosion: 'Cartes de probabilité d\'éclosion J0–J+3',
+};
+const ETAT: Record<string, [string, string]> = {
+  ok: ['fait', 'text-green-700'], ignore: ['sans objet', 'text-gray-500'], erreur: ['erreur', 'text-red-700'],
+  termine: ['terminé', 'text-green-700'], partiel: ['terminé avec des erreurs', 'text-amber-700'], en_cours: ['en cours…', 'text-sky-700'],
+};
+
+/** « Recalculer ma wilaya » : rafraîchir les calculs après avoir fourni des données, sans attendre le cycle automatique. */
+function RecalcCard() {
+  const d = useData(() => api('/eclosion/recalcul-wilaya'), []);
+  const [err, setErr] = useState<unknown>(null);
+  const x = d.data;
+  const busy = x?.en_cours || x?.dernier?.statut === 'en_cours';
+  useEffect(() => {
+    if (!busy) return;
+    const t = setInterval(() => d.reload(), 3000);
+    return () => clearInterval(t);
+  }, [busy]);
+  const pending = (x?.facteurs ?? []).filter((f: any) => f.en_attente);
+  const go = async () => { setErr(null); try { await api('/eclosion/recalcul-wilaya', { body: {} }); d.reload(); } catch (e) { setErr(e); } };
+  return (
+    <Card title={`Recalculer ma wilaya${x ? ` (${x.wilaya})` : ''}`}>
+      <p className="mb-2 text-xs text-gray-600">Après avoir importé ou corrigé des données (relief, massifs, enjeux, routes…, mesures et prévisions des stations),
+        relancez les calculs sans attendre le cycle automatique : facteurs d'éclosion sur les cellules de votre wilaya, FWI, cartes de danger du jour et prévues,
+        cartes de probabilité d'éclosion. Les cartes restent nationales (même méthode et même modèle partout) ; le modèle et ses pondérations relèvent des profils nationaux.</p>
+      <ErrorMsg error={err ?? d.error} />
+      {x && <div className="space-y-2 text-sm">
+        {pending.length > 0
+          ? <p className="text-amber-800">Données modifiées depuis le dernier calcul : {pending.map((f: any) => f.nom).join(', ')}.</p>
+          : <p className="text-gray-600">Aucun facteur en attente de mise à jour pour votre wilaya.</p>}
+        {x.facteurs.some((f: any) => !f.calcule_national) && <p className="text-xs text-gray-500">Non encore calculés au niveau national (premier calcul par un profil national) :
+          {' '}{x.facteurs.filter((f: any) => !f.calcule_national).map((f: any) => f.nom).join(', ')}.</p>}
+        <div className="flex items-center gap-3">
+          <Button size="sm" disabled={busy || !!x.prochain_possible} onClick={go}>{busy ? 'Recalcul en cours…' : 'Recalculer ma wilaya'}</Button>
+          {x.prochain_possible && !busy && <span className="text-xs text-gray-500">Possible à partir de {new Date(x.prochain_possible).toLocaleTimeString('fr-DZ')}</span>}
+        </div>
+        {x.dernier && <div className="rounded border p-2 text-xs">
+          <div className="mb-1">Dernier recalcul : {fmtDate(x.dernier.started_at)}{x.dernier.demande_par_nom ? ` par ${x.dernier.demande_par_nom}` : ''} —
+            {' '}<span className={ETAT[x.dernier.statut]?.[1]}>{ETAT[x.dernier.statut]?.[0]}</span></div>
+          <table className="w-full"><tbody>{(x.dernier.etapes ?? []).map((e: any) => (
+            <tr key={e.nom} className="border-t align-top"><td className="py-0.5 pe-2">{ETAPES[e.nom] ?? e.nom}</td>
+              <td className={cx('pe-2', ETAT[e.statut]?.[1])}>{ETAT[e.statut]?.[0]}</td>
+              <td className="text-gray-600">{stepDetail(e)}</td></tr>))}</tbody></table>
+        </div>}
+      </div>}
+    </Card>
+  );
+}
+function stepDetail(e: any): string {
+  const d = e.detail;
+  if (d == null) return '';
+  if (typeof d === 'string') return d;
+  if (e.nom === 'facteurs' && Array.isArray(d)) {
+    const groups = new Map<string, string[]>();
+    for (const f of d) {
+      const k = f.statut === 'mis_a_jour' ? 'mis à jour' : f.erreur ? `erreur (${f.erreur})` : f.raison ?? f.statut;
+      groups.set(k, [...(groups.get(k) ?? []), f.facteur]);
+    }
+    return [...groups].map(([k, l]) => `${k} : ${l.join(', ')}`).join(' — ');
+  }
+  if (e.nom === 'carte_danger') return `carte n° ${d.carte} du ${d.jour}`;
+  if (e.nom === 'cartes_eclosion' && Array.isArray(d)) return d.map((x: any) => `${x.jour} ${x.ok ? '✓' : `: ${x.raison}`}`).join(' ; ');
+  if (e.nom === 'cartes_danger_prevues' && Array.isArray(d)) return d.map((x: any) => `${x.echeance} ${x.carte ? (x.inchangee ? 'inchangée' : '✓') : x.manque ?? ''}`).join(' ; ');
+  if (e.nom === 'fwi_observe' && Array.isArray(d)) return d.map((x: any) => `${x.jour} : ${x.stations} station(s)`).join(' ; ');
+  if (e.nom === 'fwi_prevu') return `${d.stations} station(s)`;
+  return '';
 }
 
 function Line({ label, v, warn }: { label: string; v: string; warn?: boolean }) {

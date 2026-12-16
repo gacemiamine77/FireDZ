@@ -174,14 +174,14 @@ export async function occurrenceMap(day: string, userId: string | null = null, m
 }
 
 /** Cartes d'aujourd'hui à J+3 (cycle planifié). */
-export async function occurrenceMaps(now = new Date()) {
+export async function occurrenceMaps(now = new Date(), opts: { force?: boolean; userId?: string | null } = {}) {
   const today = localDay(now);
   const out: any[] = [];
   for (let k = 0; k <= 3; k++) {
     const d = addDays(today, k);
     const recent = await one(`SELECT id FROM risk_maps WHERE kind = 'eclosion' AND valid_date = $1 AND base_date = $2 AND created_at > now() - interval '3 hours'`, [d, today]);
-    if (recent) { out.push({ jour: d, ok: true, carte: recent.id, inchangee: true }); continue; }
-    try { out.push({ jour: d, ...(await occurrenceMap(d)) }); } catch (e: any) { out.push({ jour: d, ok: false, raison: e.message }); }
+    if (recent && !opts.force) { out.push({ jour: d, ok: true, carte: recent.id, inchangee: true }); continue; }
+    try { out.push({ jour: d, ...(await occurrenceMap(d, opts.userId ?? null)) }); } catch (e: any) { out.push({ jour: d, ok: false, raison: e.message }); }
     if (out[0]?.raison === 'aucun modèle d\'éclosion actif') break;
   }
   return out;
