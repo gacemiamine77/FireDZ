@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../../services/api';
+import { api, uploadForm } from '../../services/api';
 import { useAuth } from '../../services/auth';
 import { Button, Card, cx, ErrorMsg, Field, fmtDate, inputCls, useData } from '../../components/ui';
 
@@ -215,6 +215,30 @@ function DemForm({ dems, usage, onDone }: { dems: any[]; usage?: { rasters_mo: n
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const go = async (fn: () => Promise<any>) => { setBusy(true); setErr(null); try { setRep(await fn()); onDone(); } catch (e) { setErr(e); } finally { setBusy(false); } };
+  // Import : état affiché juste sous le bouton (envoi → traitement → résultat)
+  const [imp, setImp] = useState<{ phase: 'envoi' | 'traitement' | 'ok' | 'erreur'; pct?: number; t0: number; res?: any; err?: any } | null>(null);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!imp || imp.phase === 'ok' || imp.phase === 'erreur') return;
+    const t = setInterval(() => tick((x) => x + 1), 1000);
+    return () => clearInterval(t);
+  }, [imp?.phase]);
+  const importing = imp?.phase === 'envoi' || imp?.phase === 'traitement';
+  const sendRaster = async () => {
+    const fd = new FormData(); fd.append('source', source); fd.append('licence', licence); fd.append('kind', kind);
+    if (kind === 'pente') fd.append('unite', unite); if (wil) fd.append('wilaya_code', wil);
+    fd.append('file', file!);
+    const t0 = Date.now();
+    setImp({ phase: 'envoi', pct: 0, t0 });
+    try {
+      const res = await uploadForm('/referentiels/mnt', fd, (r) => setImp((x) => x && x.phase === 'envoi' ? (r >= 1 ? { ...x, phase: 'traitement', pct: 100 } : { ...x, pct: Math.round(r * 100) }) : x));
+      setImp({ phase: 'ok', t0, res });
+      onDone();
+    } catch (e) {
+      setImp({ phase: 'erreur', t0, err: e });
+    }
+  };
+  const secs = imp ? Math.round((Date.now() - imp.t0) / 1000) : 0;
   return (
     <Card title="Relief : MNT, pente, exposition – et champ de vision des postes de vigie">
       {usage && <div className="mb-2 rounded bg-gray-50 p-2 text-xs">
@@ -240,16 +264,25 @@ function DemForm({ dems, usage, onDone }: { dems: any[]; usage?: { rasters_mo: n
           <option value="degres">degrés</option><option value="pourcent">pourcentage</option></select></Field>}
         <Field label="Wilaya" hint={national ? 'vide = raster national' : 'votre wilaya'}>
           <input type="number" min={1} max={58} className={inputCls} value={wil} disabled={!national} onChange={(e) => setWil(e.target.value)} /></Field>
-        <Field label="Fichier GeoTIFF"><input type="file" accept=".tif,.tiff" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="text-sm" /></Field>
+        <Field label="Fichier GeoTIFF"><input type="file" accept=".tif,.tiff" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setImp(null); }} className="text-sm" /></Field>
         <Field label="Source"><input className={inputCls} value={source} onChange={(e) => setSource(e.target.value)} placeholder="MNT de la conservation des forêts" /></Field>
         <Field label="Licence"><input className={inputCls} value={licence} onChange={(e) => setLicence(e.target.value)} /></Field>
-        <div className="flex items-end"><Button size="sm" disabled={!file || busy} onClick={() => go(() => {
-          const fd = new FormData(); fd.append('file', file!); fd.append('source', source); fd.append('licence', licence); fd.append('kind', kind);
-          if (kind === 'pente') fd.append('unite', unite); if (wil) fd.append('wilaya_code', wil);
-          return api('/referentiels/mnt', { form: fd }); })}>{busy ? 'Import…' : 'Importer le raster'}</Button></div>
+        <div className="flex items-end"><Button size="sm" disabled={!file || busy || importing} onClick={sendRaster}>{importing ? 'Import en cours…' : 'Importer le raster'}</Button></div>
       </div>
-      {rep?.nb_tuiles != null && <p className="mt-1 text-xs text-gray-600">Raster rangé dans la base : {rep.nb_tuiles} tuiles, {rep.taille_mo} Mo, résolution {rep.resolution_m} m
-        (projection d'origine {rep.crs}){rep.couverture_wilaya != null ? ` ; couvre ${rep.couverture_wilaya} % de la wilaya ${rep.wilaya_code}` : ''}.</p>}
+      {imp && <div className={cx('mt-2 rounded-md border px-3 py-2 text-sm',
+        imp.phase === 'ok' ? 'border-green-200 bg-green-50 text-green-900' : imp.phase === 'erreur' ? 'border-red-200 bg-red-50 text-red-800' : 'border-sky-200 bg-sky-50 text-sky-900')} role="status">
+        {imp.phase === 'envoi' && <>
+          <div>Envoi du fichier {file?.name} ({((file?.size ?? 0) / 1e6).toFixed(1)} Mo) : {imp.pct} %</div>
+          <div className="mt-1 h-1.5 rounded bg-sky-100"><div className="h-1.5 rounded bg-sky-600" style={{ width: `${imp.pct}%` }} /></div></>}
+        {imp.phase === 'traitement' && <div>Fichier reçu. Lecture, reprojection et découpage en tuiles par le moteur scientifique… {secs} s
+          {secs > 30 && <div className="mt-1 text-xs">Sur un hébergement gratuit, le moteur peut mettre une à deux minutes à se réveiller. Ne pas fermer la page.</div>}</div>}
+        {imp.phase === 'ok' && <div><b>Raster importé</b> en {secs} s : {imp.res.nb_tuiles} tuiles, {imp.res.taille_mo} Mo dans la base, résolution {imp.res.resolution_m} m
+          (projection d'origine {imp.res.crs}), altitudes {Math.round(imp.res.valeurs?.min ?? 0)} à {Math.round(imp.res.valeurs?.max ?? 0)}
+          {imp.res.couverture_wilaya != null ? ` ; couvre ${imp.res.couverture_wilaya} % de la wilaya ${imp.res.wilaya_code}` : ''}.
+          {' '}Les facteurs de relief de la wilaya sont à mettre à jour (« Recalculer ma wilaya »).</div>}
+        {imp.phase === 'erreur' && <div><b>Import refusé ou interrompu</b>{(imp.err as any)?.status ? ` (code ${(imp.err as any).status})` : ''} : {String((imp.err as Error)?.message ?? imp.err).replace(/\.+$/, '')}.
+          <div className="mt-1 text-xs">Rien n'a été enregistré.</div></div>}
+      </div>}
       {dems.length > 0 && (
         <table className="mt-3 w-full text-sm"><tbody>
           {dems.map((d) => (

@@ -10,7 +10,9 @@ export const SCIENCE_REMOTE = !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\
 
 export class ScienceUnavailable extends HttpError {
   constructor(msg: string) {
-    super(503, `Moteur scientifique indisponible (${msg}). Lancer « npm run science » ou vérifier SCIENCE_URL.`);
+    super(503, SCIENCE_REMOTE
+      ? `Moteur scientifique distant injoignable (${msg}) : il est peut-être en veille ou en redémarrage chez l'hébergeur – réessayer dans une à deux minutes ; sinon vérifier le service et SCIENCE_URL`
+      : `Moteur scientifique indisponible (${msg}) : lancer « npm run science » ou vérifier SCIENCE_URL`);
   }
 }
 

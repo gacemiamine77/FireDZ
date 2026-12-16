@@ -274,11 +274,18 @@ referentielsRouter.post('/mnt', requireAnyPerm('referentiels.manage', 'referenti
   try { scope = dataScope(req); wilaya = targetWilaya(scope, b.data.wilaya_code); } catch (e) { cleanup(); throw e; }
   // Rangement DANS la base (tuiles PostGIS) : rien ne dépend du disque de l'hébergeur ni de la machine du moteur
   let prep;
+  const t0 = Date.now();
+  const label = `[relief] ${req.file.originalname} (${(req.file.size / 1e6).toFixed(1)} Mo, ${b.data.kind}, wilaya ${wilaya ?? 'nationale'}, ${req.user!.email})`;
+  console.log(`${label} reçu, envoi au moteur scientifique`);
   try {
     prep = await prepareRaster(fs.readFileSync(req.file.path), b.data.kind, b.data.kind === 'pente' ? b.data.unite : undefined);
+  } catch (e: any) {
+    console.warn(`${label} refusé par le moteur après ${((Date.now() - t0) / 1000).toFixed(1)} s : ${e.message}`);
+    throw e;
   } finally {
     cleanup();
   }
+  console.log(`${label} préparé en ${((Date.now() - t0) / 1000).toFixed(1)} s : ${prep.tuiles.length} tuiles, ${(prep.octets / 1e6).toFixed(1)} Mo`);
   const [w, s, e, n] = prep.bounds_4326;
   const info: any = { crs: prep.crs_origine, bounds_4326: prep.bounds_4326, resolution_m: prep.resolution_m, nb_tuiles: prep.tuiles.length,
     taille_mo: Math.round(prep.octets / 1e5) / 10, valeurs: { min: prep.min, max: prep.max } };
@@ -293,6 +300,7 @@ referentielsRouter.post('/mnt', requireAnyPerm('referentiels.manage', 'referenti
   // les facteurs de relief seront recalculés avec ce raster
   await markFactorsStale(`source->>'type' = 'relief'`, [], wilaya);
   info.occupation = await rasterUsage();
+  console.log(`${label} enregistré (id ${id}) en ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   await audit(req, 'referentiels.mnt', 'dem_sources', String(id), { ...info, kind: b.data.kind, wilaya });
   res.status(201).json({ id, kind: b.data.kind, wilaya_code: wilaya, ...info });
 }));
