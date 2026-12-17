@@ -17,19 +17,21 @@ const apiUrl = process.env.API_URL ?? saved.apiUrl ?? 'http://10.0.2.2:4000'; //
 const allowHttp = process.env.ALLOW_HTTP ? process.env.ALLOW_HTTP === '1' : saved.allowHttp ?? apiUrl.startsWith('http://');
 if (!MOBILE_PROFILES[profile]) throw new Error(`APP_PROFILE inconnu : ${profile}`);
 const p = MOBILE_PROFILES[profile];
+// Icône propre à chaque application (dessinée par scripts/dessiner_icones.py) : flamme, agent, vigie, drone, bouclier
+const ICONS = `./assets/profils/${profile}`;
 
 export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
   name: p.name,
   slug: `feux-algerie-${profile}`,
-  version: '0.8.0',
+  version: '0.9.0',
   orientation: 'portrait',
-  icon: './assets/icon.png',
+  icon: `${ICONS}/icon.png`,
   userInterfaceStyle: 'light',
   android: {
     package: p.androidPackage,
-    versionCode: 8,
-    adaptiveIcon: { foregroundImage: './assets/android-icon-foreground.png', backgroundColor: p.color },
+    versionCode: 9,
+    adaptiveIcon: { foregroundImage: `${ICONS}/adaptive-foreground.png`, monochromeImage: `${ICONS}/adaptive-monochrome.png`, backgroundColor: p.color },
     // Localisation uniquement au premier plan (jamais en arrière-plan pour les citoyens)
     permissions: ['ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION', 'CAMERA', 'POST_NOTIFICATIONS'],
     blockedPermissions: ['ACCESS_BACKGROUND_LOCATION', 'RECORD_AUDIO'],
@@ -37,13 +39,14 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   plugins: [
     ['expo-location', { locationWhenInUsePermission: 'Votre position est utilisée uniquement, à votre demande, pour localiser un signalement ou vérifier sur votre téléphone si vous êtes dans une zone de consigne. Elle n\'est jamais suivie en continu.' }],
     ['expo-image-picker', { cameraPermission: 'L\'appareil photo permet de joindre une photographie au signalement.' }],
-    ['expo-notifications', { color: p.color }],
+    ['expo-notifications', { color: p.color, icon: `${ICONS}/notification.png` }],
     'expo-sqlite',
     'expo-secure-store',
     'expo-localization',
     // http:// en clair interdit par Android dans les builds release : autorisé seulement pour une adresse http:// (essais sur réseau local)
     ['expo-build-properties', { android: { usesCleartextTraffic: allowHttp } }],
     './plugins/withReleaseSigning',
+    ['./plugins/withSplashProfil', { image: `${ICONS}/adaptive-foreground.png`, color: p.color }],
   ],
   extra: {
     profile,

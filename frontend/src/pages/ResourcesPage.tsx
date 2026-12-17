@@ -1,4 +1,5 @@
 import UnitsPanel from './prevention/UnitsPanel';
+import DroneOrders from './drones/DroneOrders';
 import { useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DroneCamera from './DroneCamera';
@@ -558,6 +559,7 @@ function Drones() {
   const canEditD = useCanEdit();
   return (
     <div className="space-y-3">
+      <DroneOrders />
       <Card title={`Drones (${list.data?.length ?? '…'})`} actions={can('drones.manage') ? <Button size="sm" onClick={() => setCreating(true)}>+ Nouveau drone</Button> : undefined}>
         <ErrorMsg error={list.error || err} />
         <table className="w-full text-sm">
@@ -595,11 +597,11 @@ function Drones() {
       {camera && <DroneCamera code={camera} onClose={() => { setCamera(null); list.reload(); }} />}
       <CreateDrone open={creating} onClose={() => setCreating(false)} onDone={() => { setCreating(false); list.reload(); }} />
       <EditResource kind="drones" row={editD} onClose={() => setEditD(null)} onDone={() => { setEditD(null); list.reload(); }} />
-      <Card title="Missions de vérification récentes">
+      <Card title="Toutes les missions récentes (vérifications, suivis, ordres)">
         <table className="w-full text-sm">
           <thead><tr className="border-b"><Th>Alerte</Th><Th>Moyen</Th><Th>Statut</Th><Th>Proposée</Th><Th>Résultat</Th></tr></thead>
           <tbody>{missions.data?.map((m: any) => (
-            <tr key={m.id} className="border-b last:border-0"><Td className="font-mono text-xs">{m.alert_code}</Td><Td className="text-xs">{m.resource_type} {m.proposal?.code}</Td><Td className="text-xs font-semibold">{m.status}</Td><Td className="text-xs">{fmtDate(m.proposed_at)}</Td><Td className="text-xs">{m.result ?? '—'}</Td></tr>
+            <tr key={m.id} className="border-b last:border-0"><Td className="font-mono text-xs">{m.alert_code ?? m.fire_code ?? m.titre}</Td><Td className="text-xs">{m.resource_type ?? '—'} {m.drone_code ?? m.proposal?.code ?? ''}</Td><Td className="text-xs font-semibold">{m.status}</Td><Td className="text-xs">{fmtDate(m.proposed_at)}</Td><Td className="text-xs">{m.result ?? '—'}</Td></tr>
           ))}</tbody>
         </table>
       </Card>

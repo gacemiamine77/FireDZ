@@ -103,6 +103,7 @@ export const ROLES = [
   'observateur_vigie',
   'analyste_sig',
   'expert_scientifique',
+  'telepilote',
 ] as const;
 export type Role = (typeof ROLES)[number];
 
@@ -115,6 +116,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   observateur_vigie: 'Observateur de poste de vigie',
   analyste_sig: 'Analyste SIG',
   expert_scientifique: 'Expert scientifique',
+  telepilote: 'Télépilote de drone',
 };
 
 export interface ScoreComponent {

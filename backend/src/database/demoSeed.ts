@@ -83,6 +83,7 @@ export async function seedDemo() {
     ['vigie@demo.dz', 'Observateur vigie (démo)', 'observateur_vigie', 18],
     ['sig@demo.dz', 'Analyste SIG (démo)', 'analyste_sig', null],
     ['expert@demo.dz', 'Expert scientifique (démo)', 'expert_scientifique', null],
+    ['telepilote@demo.dz', 'Télépilote Tizi Ouzou (démo)', 'telepilote', 15],
   ];
   for (const [email, name, role, w] of users)
     await query(`INSERT INTO users (email, password_hash, full_name, role, wilaya_code, is_demo) VALUES ($1,$2,$3,$4,$5,true)`, [email, hash, name, role, w]);
@@ -323,5 +324,14 @@ export async function seedDemo() {
      VALUES ('public','publiee','vigilance','[DÉMO] Vigilance feux de forêt','Exemple fictif : temps chaud et sec. Évitez tout feu en forêt et signalez toute fumée.',
              '[تجريبي] يقظة حرائق الغابات','مثال وهمي: طقس حار وجاف. تجنبوا إشعال النار في الغابة وأبلغوا عن أي دخان.', 15, $1, $2, now(), 'Démonstration',
              ARRAY['in_app','push'], '{"in_app":"diffusee","push":"non_configure"}', now() + interval '3 days', true)`, [opId, w15!.id]);
+  // Ordre de mission d'exemple : reconnaissance d'une zone de ~4 km² à ~4 km de la base du drone de Tizi Ouzou
+  // (dans son rayon d'action), demandée par la wilaya au responsable des drones (à affecter)
+  await query(
+    `INSERT INTO verification_missions (kind, status, is_ordre, titre, priorite, instructions, zone, wilaya_code, proposal, proposed_by, is_demo)
+     SELECT 'reconnaissance', 'demandee', true, '[DÉMO] Reconnaissance des lisières au sud-est de Tizi Ouzou', 'normale',
+            'Exemple fictif : survoler les lisières côté habitations, photographier toute fumée.',
+            ST_MakeEnvelope(ST_X(d.home_geom) + 0.025, ST_Y(d.home_geom) - 0.035, ST_X(d.home_geom) + 0.047, ST_Y(d.home_geom) - 0.017, 4326),
+            15, '{}'::jsonb, $1, true
+       FROM drones d WHERE d.code = 'DEMO-DRN-01'`, [w15!.id]);
   console.log('  ✔ données de démonstration créées (mot de passe des comptes : ' + DEMO_PASSWORD + ')');
 }

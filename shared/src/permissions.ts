@@ -61,6 +61,8 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   observateur_vigie: ['alerts.read', 'resources.read', 'observations.create'],
   analyste_sig: ['alerts.read', 'fires.read', 'fires.manage', 'resources.read', 'imports.run', 'risk.manage', 'simulations.run', 'history.edit', 'referentiels.manage', 'deployment.propose'],
   expert_scientifique: ['alerts.read', 'fires.read', 'resources.read', 'settings.manage', 'risk.manage', 'simulations.run'],
+  // pilote les drones : voit les missions qui lui sont affectées, déclare le décollage, saisit le résultat et les photos
+  telepilote: ['alerts.read', 'fires.read', 'resources.read', 'missions.record_result', 'observations.create'],
 };
 
 export function hasPermission(role: Role | undefined, perm: Permission): boolean {

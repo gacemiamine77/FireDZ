@@ -6,7 +6,7 @@ import { Button, ErrorMsg, Field, inputCls } from '../components/ui';
 
 const DEMO_ACCOUNTS = [
   ['admin@demo.dz', 'Administrateur national'], ['operateur@demo.dz', 'Opérateur du centre'], ['wilaya15@demo.dz', 'Responsable wilaya (Tizi Ouzou)'],
-  ['drones@demo.dz', 'Responsable drones'], ['vigie@demo.dz', 'Observateur de vigie'], ['agent@demo.dz', 'Agent forestier'], ['sig@demo.dz', 'Analyste SIG'], ['expert@demo.dz', 'Expert scientifique'],
+  ['drones@demo.dz', 'Responsable drones'], ['telepilote@demo.dz', 'Télépilote'], ['vigie@demo.dz', 'Observateur de vigie'], ['agent@demo.dz', 'Agent forestier'], ['sig@demo.dz', 'Analyste SIG'], ['expert@demo.dz', 'Expert scientifique'],
 ];
 
 export default function LoginPage() {

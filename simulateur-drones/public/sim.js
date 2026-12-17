@@ -344,7 +344,12 @@
     handled.set(o.id, 'en_route');
     const p = o.parametres;
     // en suivi, l'orbite reste à l'extérieur du dernier périmètre connu (marge 200 m)
-    let r = Math.max(150, p.rayon_m);
+    let r = Math.max(150, p.rayon_m ?? 0);
+    // reconnaissance de zone : orbite qui couvre l'essentiel de la zone (le balayage réel est décidé par le télépilote)
+    if (o.type === 'reconnaissance' && o.zone) {
+      const e = geo(o.zone).getExtent(), kk = Math.cos(toRad(o.cible.lat));
+      r = Math.max(300, Math.round((Math.max(e[2] - e[0], e[3] - e[1]) * kk) / 2.5));
+    }
     if (o.type === 'suivi_incendie' && o.perimetre) {
       const g = geo(o.perimetre), e = g.getExtent(), kk = Math.cos(toRad(o.cible.lat));
       const half = (Math.max(e[2] - e[0], e[3] - e[1]) * kk) / 2;
@@ -354,7 +359,7 @@
     d.alt = p.altitude_m; d.sending = true;
     d.target = { lat: o.cible.lat, lon: o.cible.lon }; d.orbit = null; d.state = 'vol';
     if (o.zone) realSrc.addFeature(new ol.Feature({ geometry: geo(o.zone), k: 'zone' }));
-    log(`${d.code} : décollage SIMULÉ – ${o.objet} (orbite ${p.rayon_m} m, ${p.duree_min} min, photo thermique toutes les ${p.intervalle_photo_s} s)`, 'ok');
+    log(`${d.code} : décollage SIMULÉ – ${o.objet} (orbite ${r} m, ${p.duree_min} min, photo thermique toutes les ${p.intervalle_photo_s} s)`, 'ok');
     report(o, 'recue').then(() => report(o, 'en_route'));
     select(d);
   }

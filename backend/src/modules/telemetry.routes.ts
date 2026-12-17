@@ -414,6 +414,7 @@ machineRouter.get('/fleet', requireKey('drone_telemetry'), ah(async (req, res) =
 /** Cible d'une mission : centre de la zone, sinon alerte / dernier périmètre / éclosion. */
 const MISSION_SELECT = `
   SELECT m.id, m.kind, m.status, m.executor_status, d.code drone_code, m.validated_at, m.started_at, m.closed_at, m.proposal, m.is_demo,
+         m.titre, m.priorite, m.instructions, m.telepilote_nom, m.creneau_debut, m.creneau_fin,
          a.code alert_code, f.code fire_code,
          ST_X(c.pt) lon, ST_Y(c.pt) lat, ST_AsGeoJSON(m.zone, 6)::json zone,
          ST_AsGeoJSON((SELECT geom FROM fire_perimeters WHERE fire_id = m.fire_id ORDER BY observed_at DESC LIMIT 1), 6)::json perimetre
@@ -440,12 +441,17 @@ machineRouter.get('/commands', requireKey('drone_telemetry'), ah(async (req, res
       const actif = ['validee', 'en_cours'].includes(r.status);
       return {
         id: r.id, type: r.kind, drone: r.drone_code, statut: r.status, statut_execution: r.executor_status,
-        action: !actif ? 'interrompre_et_rentrer' : r.kind === 'suivi_incendie' ? 'orbiter_et_photographier' : 'reconnaissance_et_photographier',
+        action: !actif ? 'interrompre_et_rentrer' : r.kind === 'suivi_incendie' ? 'orbiter_et_photographier'
+          : r.kind === 'reconnaissance' ? 'balayer_la_zone_et_photographier' : 'reconnaissance_et_photographier',
         cible: { lon: r.lon, lat: r.lat }, zone: r.zone, perimetre: r.perimetre,
         parametres: r.kind === 'suivi_incendie'
           ? { rayon_m: suivi.rayon_m ?? 600, altitude_m: suivi.altitude_m ?? 100, duree_min: suivi.duree_min ?? 30, intervalle_photo_s: suivi.intervalle_photo_s ?? 60 }
-          : { rayon_m: 400, altitude_m: 100, duree_min: 10, intervalle_photo_s: 30 },
-        objet: r.kind === 'suivi_incendie' ? `Suivi de l'incendie ${r.fire_code}` : `Vérification de l'alerte ${r.alert_code}`,
+          : r.kind === 'reconnaissance'
+            ? { altitude_m: 100, duree_min: r.proposal?.duree_sur_zone_min ?? 20, intervalle_photo_s: 30, ecart_passes_m: 250 }
+            : { rayon_m: 400, altitude_m: 100, duree_min: 10, intervalle_photo_s: 30 },
+        objet: r.titre ?? (r.kind === 'suivi_incendie' ? `Suivi de l'incendie ${r.fire_code}` : r.kind === 'reconnaissance' ? 'Reconnaissance de zone' : `Vérification de l'alerte ${r.alert_code}`),
+        telepilote: r.telepilote_nom ?? null, priorite: r.priorite, consignes: r.instructions ?? null,
+        creneau: r.creneau_debut || r.creneau_fin ? { debut: r.creneau_debut, fin: r.creneau_fin } : null,
         valide_le: r.validated_at, demo: r.is_demo,
       };
     }),

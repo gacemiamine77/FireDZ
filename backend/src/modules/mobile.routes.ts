@@ -13,14 +13,15 @@ import multer from 'multer';
 import rateLimit from 'express-rate-limit';
 import { parse as parseCsv } from 'csv-parse/sync';
 import { z } from 'zod';
-import { destinationPoint, lookoutLocationUncertaintyM, SOURCE_TYPES } from '@fdz/shared';
+import { destinationPoint, hasPermission, lookoutLocationUncertaintyM, SOURCE_TYPES } from '@fdz/shared';
 import { ah, HttpError, parse } from '../api/http';
 import { config } from '../config';
 import { one, query, tx } from '../database/pool';
 import { requireAuth, requirePerm, verifyToken } from '../middleware/auth';
 import { audit } from '../services/audit';
 import { emit } from '../realtime/io';
-import { ingestObservation, setAlertStatus } from '../alerts/engine';
+import { ingestObservation } from '../alerts/engine';
+import { closeWithResult, startMission } from '../missions/ordres';
 
 export const mobileRouter = Router();
 const mediaDir = path.join(config.uploadDir, 'media');
@@ -104,28 +105,24 @@ async function processItem(req: any, it: z.infer<typeof syncItem>) {
       if (!m) throw new HttpError(404, 'Mission inconnue');
       const already = await one(`SELECT 1 FROM audit_log WHERE action = $1 AND entity_id = $2 AND details->>'client_uuid' = $3`, [`mission.${it.type === 'mission_start' ? 'start' : 'result'}`, m.id, it.client_uuid]);
       if (already) return { status: 'doublon', server_id: m.id };
+      if (m.assigned_to !== req.user.id && !hasPermission(req.user.role, 'missions.validate'))
+        return { status: 'conflit', server_id: m.id, message: 'Mission affectée à un autre télépilote' };
+      let spotted: Awaited<ReturnType<typeof closeWithResult>> = null;
       if (it.type === 'mission_start') {
         if (m.status !== 'validee') return { status: 'conflit', server_id: m.id, server_state: { status: m.status }, message: `Mission ${m.status} sur le serveur` };
-        await tx(async (c) => {
-          await c.query(`UPDATE verification_missions SET status = 'en_cours', started_at = $2 WHERE id = $1`, [m.id, it.created_at]);
-          if (m.resource_type === 'drone') await c.query(`UPDATE drones SET status = 'en_mission' WHERE id::text = $1`, [m.resource_id]);
-          const a = await one('SELECT status FROM alerts WHERE id = $1', [m.alert_id], c);
-          if (a && ['nouvelle', 'attente_verification'].includes(a.status)) await setAlertStatus(m.alert_id, 'en_verification', req.user.id, 'Mission démarrée (mobile)', c);
-        });
+        await tx((c) => startMission(c, m, req.user.id, new Date(it.created_at)));
       } else {
         if (!['validee', 'en_cours'].includes(m.status)) return { status: 'conflit', server_id: m.id, server_state: { status: m.status, result: m.result }, message: 'Mission déjà clôturée sur le serveur' };
-        const result = parse(z.enum(['feu_confirme', 'pas_de_feu', 'indetermine']), p.result);
-        await tx(async (c) => {
-          await c.query(`UPDATE verification_missions SET status = 'terminee', closed_at = $2, result = $3, result_comment = $4 WHERE id = $1`, [m.id, it.created_at, result, p.comment ?? '(mobile)']);
-          if (m.resource_type === 'drone') await c.query(`UPDATE drones SET status = 'disponible' WHERE id::text = $1`, [m.resource_id]);
-          const a = await one('SELECT status FROM alerts WHERE id = $1', [m.alert_id], c);
-          const target = { feu_confirme: 'confirmee', pas_de_feu: 'non_confirmee', indetermine: 'attente_verification' }[result] as any;
-          if (a && ['nouvelle', 'attente_verification', 'en_verification'].includes(a.status) && a.status !== target)
-            await setAlertStatus(m.alert_id, target, req.user.id, `Résultat (mobile) : ${p.comment ?? ''}`, c);
-        });
+        spotted = await tx((c) => closeWithResult(c, m, { result: p.result ?? null, comment: String(p.comment ?? '(application mobile)').slice(0, 2000), lon: p.lon ?? null, lat: p.lat ?? null }, req.user.id, new Date(it.created_at)));
+      }
+      if (spotted?.ingest) {
+        const r = await ingestObservation(spotted.ingest);
+        await query(`UPDATE verification_missions SET alerte_signalee_id = $2 WHERE id = $1`, [m.id, r.alertId]);
+        emit('alert:upsert', { id: r.alertId });
       }
       await audit(req, `mission.${it.type === 'mission_start' ? 'start' : 'result'}`, 'mission', m.id, { client_uuid: it.client_uuid, mobile: true });
       emit('alert:upsert', { id: m.alert_id });
+      emit('mission:upsert', { id: m.id });
       return { status: 'accepte', server_id: m.id };
     }
     case 'perimeter': {
@@ -206,16 +203,28 @@ mobileRouter.get('/alerts', requirePerm('alerts.read'), ah(async (req, res) => {
       ORDER BY a.priority_score DESC LIMIT 100`, [lon, lat, radius, req.user!.wilayaCode, await scopeOf(req)]));
 }));
 
-/** Missions de l'utilisateur (affectées, ou toutes les missions drone actives pour les responsables drones). */
+/**
+ * Missions de l'utilisateur : celles qui lui sont affectées (télépilote, agent) ; toutes les missions drone de son
+ * territoire pour le responsable des drones (y compris les ordres « demandee » à affecter, affichés pour information).
+ */
 mobileRouter.get('/missions', requirePerm('alerts.read'), ah(async (req, res) => {
+  const chief = req.user!.role === 'responsable_drones' || req.user!.role === 'responsable_wilaya';
   res.json(await query(
     `SELECT m.id, m.kind, m.alert_id, a.code alert_code, m.fire_id, f.code fire_code, m.resource_type, m.resource_id, m.status, m.proposal, m.validated_at, m.started_at,
-            ST_X(COALESCE(a.geom, f.ignition_geom)) lon, ST_Y(COALESCE(a.geom, f.ignition_geom)) lat, ST_AsGeoJSON(m.zone)::json zone,
-            a.location_uncertainty_m, COALESCE(a.is_demo, f.is_demo) is_demo
+            m.is_ordre, m.titre, m.priorite, m.creneau_debut, m.creneau_fin, m.instructions, m.telepilote_nom, m.telepilote_contact, d.code drone_code,
+            ST_X(d.geom) drone_lon, ST_Y(d.geom) drone_lat, d.last_telemetry_at drone_vu_at,
+            (m.assigned_to = $1) AS mienne, up.full_name demandeur,
+            ST_X(c.pt) lon, ST_Y(c.pt) lat, ST_AsGeoJSON(m.zone)::json zone, ROUND((ST_Area(m.zone::geography) / 1e6)::numeric, 2) zone_km2,
+            COALESCE(a.location_uncertainty_m, 0) location_uncertainty_m, m.is_demo
        FROM verification_missions m LEFT JOIN alerts a ON a.id = m.alert_id LEFT JOIN fires f ON f.id = m.fire_id
-      WHERE m.status IN ('validee','en_cours') AND (m.assigned_to = $1 OR ($2 AND m.resource_type = 'drone') OR $3)
+       LEFT JOIN drones d ON m.resource_type = 'drone' AND d.id::text = m.resource_id
+       LEFT JOIN users up ON up.id = m.proposed_by
+       CROSS JOIN LATERAL (SELECT COALESCE(ST_PointOnSurface(m.zone), a.geom, f.ignition_geom) pt) c
+      WHERE (m.status IN ('validee','en_cours') OR (m.status = 'demandee' AND $2))
+        AND (m.assigned_to = $1 OR ($2 AND (m.resource_type = 'drone' OR m.is_ordre)) OR $3)
         AND ($4::int[] IS NULL OR m.wilaya_code = ANY($4))
-      ORDER BY m.validated_at DESC NULLS LAST`, [req.user!.id, req.user!.role === 'responsable_drones', req.user!.role === 'admin_national', await scopeOf(req)]));
+      ORDER BY (m.status = 'en_cours') DESC, (m.priorite = 'urgente') DESC, m.validated_at DESC NULLS LAST`,
+    [req.user!.id, chief, req.user!.role === 'admin_national', await scopeOf(req)]));
 }));
 
 mobileRouter.post('/missions/:id/assign', requirePerm('missions.validate'), ah(async (req, res) => {

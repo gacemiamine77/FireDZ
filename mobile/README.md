@@ -12,6 +12,25 @@ Une seule base de code React Native (Expo SDK 58, TypeScript) produit **cinq app
 
 Le code commun (types, règles de validation identiques au serveur, profils) vient de `../shared`.
 
+## Icônes des applications (v0.23)
+
+Chaque application a sa propre icône, dans la couleur de son profil (`shared/data/mobile_profiles.json`) :
+
+| Application | Icône |
+|---|---|
+| Feux Algérie (citoyens) | flamme |
+| Agents | agent forestier au chapeau, et un pin |
+| Vigies | poste de guet sur sa colline |
+| Drones | quadricoptère vu de dessus |
+| Responsables | bouclier et flamme |
+
+Les images sont dans `assets/profils/<profil>/` : icône classique, icône adaptative Android (avec sa version
+monochrome pour les icônes à thème d'Android 13 et plus), petite icône de notification. L'écran de démarrage affiche
+le pictogramme sur la couleur de l'application (plugin `plugins/withSplashProfil.js`). Pour modifier un pictogramme,
+éditer puis relancer `python3 scripts/dessiner_icones.py` (dépendance : `pip install cairocffi`). `assets/profils/apercu.png`
+montre les cinq icônes. `construire-apk.bat` les prend en compte automatiquement : `expo prebuild --clean` est relancé
+pour chaque profil.
+
 ## Fonctionnement hors connexion
 - Chaque signalement ou observation est d'abord écrit dans une **file SQLite locale**, avec un identifiant `client_uuid`. Les photos sont copiées dans le stockage permanent de l'application.
 - La transmission est automatique dès le retour du réseau (NetInfo). L'état de chaque élément est affiché : en attente, transmis, rejeté, conflit.

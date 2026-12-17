@@ -32,6 +32,12 @@ export async function sendPushMulti(targets: PushTarget[], msg: PushMsg) {
   return sendToTokens([...seen.values()], msg);
 }
 
+/** Envoi aux téléphones de comptes précis (ex. le télépilote d'une mission). */
+export async function sendPushToUsers(userIds: string[], msg: PushMsg) {
+  if (!userIds.length) return { canal: 'push', statut: 'sans_destinataire', destinataires: 0 };
+  return sendToTokens(await query(`SELECT p.token, p.lang FROM push_tokens p JOIN users u ON u.id = p.user_id WHERE u.active AND p.user_id = ANY($1::uuid[])`, [userIds]), msg);
+}
+
 export async function sendPush(target: PushTarget, msg: PushMsg) {
   return sendToTokens(await selectTokens(target), msg);
 }

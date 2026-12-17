@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { View } from 'react-native';
+import { Alert, View } from 'react-native';
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
 import { api, enqueue, getUser } from '../core';
@@ -121,15 +121,38 @@ export function LookoutScreen() {
   );
 }
 
-/** Missions de reconnaissance (agents et télépilotes) : démarrage, photos, relevé GPS du front, résultat. */
+/**
+ * Missions (agents et télépilotes). Pour le télépilote : les ordres de mission qui lui sont affectés (drone, zone,
+ * consignes, créneau). Il décide du décollage, pilote, puis saisit le résultat. Rien n'est envoyé au drone.
+ */
 export function MissionsScreen() {
   const { t } = useT();
   const [list, setList] = useState<any[]>([]);
   const [err, setErr] = useState('');
+  const [note, setNote] = useState<Record<string, string>>({});
+  const [msg, setMsg] = useState('');
   const [track, setTrack] = useState<{ mission: string; pts: [number, number][] } | null>(null);
   const watch = useRef<Location.LocationSubscription | null>(null);
-  const load = () => api<any[]>('/mobile/missions').then(setList).catch((e) => setErr(e.message));
-  useEffect(() => { load(); return () => watch.current?.remove(); }, []);
+  const load = () => api<any[]>('/mobile/missions').then((l) => { setList(l); setErr(''); }).catch((e) => setErr(e.message));
+  useEffect(() => { load(); const i = setInterval(load, 60_000); return () => { clearInterval(i); watch.current?.remove(); }; }, []);
+
+  const KIND: Record<string, string> = { reconnaissance: t('kindReconnaissance'), verification: t('kindVerification'), suivi_incendie: t('kindSuivi') };
+  const STATUS: Record<string, string> = { demandee: t('stDemandee'), validee: t('stValidee'), en_cours: t('stEnCours') };
+  const fmt = (d?: string) => (d ? new Date(d).toLocaleString(undefined, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '…');
+  const comment = (m: any, dflt: string) => (note[m.id]?.trim() || dflt).slice(0, 2000);
+  const sendResult = (m: any, result: string | null, extra: any = {}) => {
+    enqueue('sync_item', { type: 'mission_result', payload: { mission_id: m.id, result, comment: comment(m, `${result ?? 'clôture'} (application Drones)`), ...extra } });
+    setTimeout(load, 1500);
+  };
+  const fireSpotted = (m: any) => {
+    const fresh = m.drone_lon != null && m.drone_vu_at && Date.now() - Date.parse(m.drone_vu_at) < 5 * 60_000;
+    const buttons: any[] = [{ text: t('cancel'), style: 'cancel' }];
+    if (fresh) buttons.push({ text: t('dronePos'), onPress: () => { sendResult(m, 'feu_detecte', { lon: m.drone_lon, lat: m.drone_lat }); setMsg(t('alertCreated')); } });
+    buttons.push({ text: t('myPos'), onPress: async () => {
+      try { const p = await currentPosition(); sendResult(m, 'feu_detecte', { lon: p.lon, lat: p.lat }); setMsg(t('alertCreated')); } catch (e: any) { setErr(e.message); }
+    } });
+    Alert.alert(t('whereFire'), fresh ? '' : t('noDronePos'), buttons);
+  };
 
   const startTrack = async (m: any) => {
     const perm = await Location.requestForegroundPermissionsAsync();
@@ -140,43 +163,59 @@ export function MissionsScreen() {
   };
   const stopTrack = (m: any) => {
     watch.current?.remove(); watch.current = null;
-    if (track && track.pts.length >= 3) {
+    if (track && track.pts.length >= 3 && m.fire_id) {
       const ring = [...track.pts, track.pts[0]];
       // Contour du front relevé en marchant ou à partir des positions du drone → périmètre observé
-      api('/alerts/' + m.alert_id).then((a) => {
-        if (a.fire_id) enqueue('sync_item', { type: 'perimeter', payload: { fire_id: a.fire_id, observed_at: new Date().toISOString(), source: 'gps_terrain', geometry: { type: 'Polygon', coordinates: [ring] }, comment: `Relevé GPS mission ${m.id.slice(0, 8)}` } });
-      }).catch(() => {});
+      enqueue('sync_item', { type: 'perimeter', payload: { fire_id: m.fire_id, observed_at: new Date().toISOString(), source: 'gps_terrain', geometry: { type: 'Polygon', coordinates: [ring] }, comment: `Relevé GPS mission ${m.id.slice(0, 8)}` } });
     }
     setTrack(null);
   };
+
   return (
     <Screen title={t('missions')}>
       <Btn title={t('refresh')} variant="secondary" onPress={load} />
       {err ? <P color="#b91c1c">{err}</P> : null}
+      {msg ? <P color="#15803d">{msg}</P> : null}
       {list.length === 0 && <P muted>{t('none')}</P>}
       {list.map((m) => (
-        <Card key={m.id} accent={m.status === 'en_cours' ? '#7c3aed' : '#0e7490'}>
-          <P bold>{m.alert_code} – {m.resource_type} {m.proposal?.code ?? ''}</P>
-          <P small>{m.status} · cible {m.lat.toFixed(4)}, {m.lon.toFixed(4)} ±{Math.round(m.location_uncertainty_m)} m{m.is_demo ? ' · démo' : ''}</P>
+        <Card key={m.id} accent={m.status === 'en_cours' ? '#7c3aed' : m.priorite === 'urgente' ? '#dc2626' : '#0e7490'}>
+          <P bold>{m.priorite === 'urgente' ? `${t('urgent')} · ` : ''}{m.titre ?? `${m.alert_code ?? m.fire_code ?? ''} – ${m.resource_type ?? ''} ${m.proposal?.code ?? ''}`}</P>
+          <P small>{KIND[m.kind] ?? m.kind}{m.alert_code ? ` · ${m.alert_code}` : ''}{m.fire_code ? ` · ${m.fire_code}` : ''} · {STATUS[m.status] ?? m.status}{m.is_demo ? ' · démo' : ''}</P>
+          <P small>{t('zone')} : {Number(m.lat).toFixed(4)}, {Number(m.lon).toFixed(4)}{m.zone_km2 != null ? ` · ${m.zone_km2} km²` : ''}{m.location_uncertainty_m ? ` · ±${Math.round(m.location_uncertainty_m)} m` : ''}</P>
+          {m.drone_code ? <P small>{t('drone')} {m.drone_code} · {t('pilot')} {m.telepilote_nom ?? '—'}</P> : null}
+          {m.demandeur ? <P small muted>{t('requestedBy')} {m.demandeur}</P> : null}
+          {m.creneau_debut || m.creneau_fin ? <P small>{t('window')} : {fmt(m.creneau_debut)} → {fmt(m.creneau_fin)}</P> : null}
+          {m.instructions ? <P small>{t('instructions')} : {m.instructions}</P> : null}
           {(m.proposal?.warnings ?? []).map((w: string) => <P key={w} small color="#b45309">⚠ {w}</P>)}
-          {m.status === 'validee' && <Btn title={t('start')} onPress={() => { enqueue('sync_item', { type: 'mission_start', payload: { mission_id: m.id } }); setTimeout(load, 1500); }} />}
-          <Btn title={`📷 ${t('addPhoto')}`} variant="secondary" onPress={async () => {
-            const r = await ImagePicker.launchCameraAsync({ quality: 0.7 });
-            if (r.canceled) return;
-            let pos: any = {}; try { pos = await currentPosition(); } catch { /* sans position */ }
-            enqueue('media', { owner_type: 'mission', owner_id: m.id, kind: 'photo', lon: pos.lon, lat: pos.lat, taken_at: new Date().toISOString() }, r.assets[0].uri);
-          }} />
-          {track?.mission === m.id
-            ? <Btn title={`■ Terminer le relevé (${track?.pts.length ?? 0} points)`} variant="danger" onPress={() => stopTrack(m)} />
-            : <Btn title="Relever le contour du feu (GPS)" variant="secondary" disabled={!!track} onPress={() => startTrack(m)} />}
-          <View style={{ flexDirection: 'row', gap: 6 }}>
-            {([['feu_confirme', t('fireConfirmed')], ['pas_de_feu', t('noFire')], ['indetermine', t('undetermined')]] as const).map(([k, l]) => (
-              <View key={k} style={{ flex: 1 }}><Btn title={l} variant={k === 'feu_confirme' ? 'danger' : 'secondary'} onPress={() => { enqueue('sync_item', { type: 'mission_result', payload: { mission_id: m.id, result: k, comment: `${l} (application mobile)` } }); setTimeout(load, 1500); }} /></View>
-            ))}
-          </View>
+          {m.status === 'demandee' ? <P small muted>{t('assignWeb')}</P> : <>
+            {m.status === 'validee' && <Btn title={t('takeoff')} onPress={() => Alert.alert(t('takeoff'), t('takeoffConfirm'), [
+              { text: t('cancel'), style: 'cancel' },
+              { text: t('start'), onPress: () => { enqueue('sync_item', { type: 'mission_start', payload: { mission_id: m.id } }); setTimeout(load, 1500); } },
+            ])} />}
+            <Btn title={`📷 ${t('addPhoto')}`} variant="secondary" onPress={async () => {
+              const r = await ImagePicker.launchCameraAsync({ quality: 0.7 });
+              if (r.canceled) return;
+              let pos: any = {}; try { pos = await currentPosition(); } catch { /* sans position */ }
+              enqueue('media', { owner_type: 'mission', owner_id: m.id, kind: 'photo', lon: pos.lon, lat: pos.lat, taken_at: new Date().toISOString() }, r.assets[0].uri);
+            }} />
+            {m.fire_id ? (track?.mission === m.id
+              ? <Btn title={`■ Terminer le relevé (${track?.pts.length ?? 0} points)`} variant="danger" onPress={() => stopTrack(m)} />
+              : <Btn title="Relever le contour du feu (GPS)" variant="secondary" disabled={!!track} onPress={() => startTrack(m)} />) : null}
+            <Input label={t('report2')} value={note[m.id] ?? ''} onChangeText={(v) => setNote({ ...note, [m.id]: v })} multiline />
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              {m.kind === 'reconnaissance' ? <>
+                <View style={{ flex: 1 }}><Btn title={t('nothing')} variant="secondary" onPress={() => sendResult(m, 'rien_a_signaler')} /></View>
+                <View style={{ flex: 1 }}><Btn title={t('fireSpotted')} variant="danger" onPress={() => fireSpotted(m)} /></View>
+              </> : m.kind === 'suivi_incendie'
+                ? <View style={{ flex: 1 }}><Btn title={t('closeMission')} variant="secondary" onPress={() => sendResult(m, null)} /></View>
+                : ([['feu_confirme', t('fireConfirmed')], ['pas_de_feu', t('noFire')], ['indetermine', t('undetermined')]] as const).map(([k, l]) => (
+                  <View key={k} style={{ flex: 1 }}><Btn title={l} variant={k === 'feu_confirme' ? 'danger' : 'secondary'} onPress={() => sendResult(m, k)} /></View>
+                ))}
+            </View>
+          </>}
         </Card>
       ))}
-      <P small muted>Aucune commande n'est envoyée au drone : le pilotage relève du télépilote et des procédures réglementaires.</P>
+      <P small muted>{t('noFlightCmd')}</P>
     </Screen>
   );
 }

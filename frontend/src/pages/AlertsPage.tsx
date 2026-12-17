@@ -4,6 +4,7 @@ import { ALERT_STATUS_LABELS, ALERT_STATUSES, SOURCE_LABELS, SOURCE_TYPES, type 
 import { api, protectedMediaUrl } from '../services/api';
 import { useAuth, useTerritoryFilter } from '../services/auth';
 import { useRealtime } from '../services/realtime';
+import { NewOrder } from './drones/DroneOrders';
 import { ago, Button, Card, cx, DemoTag, Empty, ErrorMsg, Field, fmtDate, inputCls, LEVEL_COLORS, Modal, PriorityBadge, SourceChip, StatusBadge, useData } from '../components/ui';
 
 export default function AlertsPage() {
@@ -114,6 +115,7 @@ function AlertDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [candidates, setCandidates] = useState<any[] | null>(null);
+  const [ordre, setOrdre] = useState(false);
   const [validate, setValidate] = useState<any | null>(null);
   const [result, setResult] = useState<any | null>(null);
   const [fireOpen, setFireOpen] = useState(false);
@@ -194,8 +196,12 @@ function AlertDetail({ id, onBack }: { id: string; onBack: () => void }) {
         </div>
       </Card>
 
-      <Card title="Vérification" actions={can('missions.propose') && !['cloturee', 'faux_signalement', 'incendie_maitrise'].includes(d.status) &&
-        <Button size="sm" onClick={() => act(async () => setCandidates((await api(`/alerts/${id}/verification-candidates`)).candidates))}>Proposer des moyens</Button>}>
+      <Card title="Vérification" actions={can('missions.propose') && !['cloturee', 'faux_signalement', 'incendie_maitrise'].includes(d.status) && <div className="flex gap-1">
+        {['nouvelle', 'attente_verification', 'en_verification'].includes(d.status) &&
+          <Button size="sm" variant="secondary" title="Ordre de mission au responsable des drones, qui choisit l'appareil et le télépilote" onClick={() => setOrdre(true)}>Demander un drone</Button>}
+        <Button size="sm" onClick={() => act(async () => setCandidates((await api(`/alerts/${id}/verification-candidates`)).candidates))}>Proposer des moyens</Button>
+      </div>}>
+        <NewOrder open={ordre} preset={{ kind: 'verification', alert_id: id, titre: `Vérification de l'alerte ${d.code}` }} onClose={() => setOrdre(false)} onDone={() => { setOrdre(false); a.reload(); }} />
         {candidates && (
           <div className="mb-4 space-y-1.5">
             <div className="text-xs font-semibold uppercase text-gray-500">Moyens proposés (classement indicatif – décision humaine requise)</div>
@@ -218,7 +224,7 @@ function AlertDetail({ id, onBack }: { id: string; onBack: () => void }) {
             {d.missions.map((m: any) => (
               <div key={m.id} className="rounded border p-2 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div><span className="font-medium uppercase">{m.resource_type}</span> {m.proposal?.code ?? ''} – <span className="font-semibold">{m.status}</span>
+                  <div><span className="font-medium uppercase">{m.resource_type ?? 'ordre drone'}</span> {m.proposal?.code ?? ''} – <span className="font-semibold">{m.status === 'demandee' ? 'à affecter par le responsable des drones' : m.status}</span>
                     {m.result && <span> · résultat : <b>{m.result.replace('_', ' ')}</b></span>}</div>
                   <div className="flex gap-1">
                     {m.status === 'proposee' && can('missions.validate') && <Button size="sm" onClick={() => setValidate(m)}>Valider / rejeter</Button>}
