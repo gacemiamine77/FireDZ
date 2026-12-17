@@ -5,6 +5,7 @@ import DroneCamera from './DroneCamera';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { RESOURCE_STATUSES } from '@fdz/shared';
 import { api } from '../services/api';
+import WilayaHint from '../components/WilayaHint';
 import { useAuth } from '../services/auth';
 import { ago, Button, Card, cx, DemoTag, ErrorMsg, Field, fmtDate, inputCls, Modal, useData } from '../components/ui';
 
@@ -285,7 +286,8 @@ function CreateStation({ open, onClose, onDone }: { open: boolean; onClose: () =
         <Field label="Organisme gestionnaire"><input className={inputCls} onChange={set('organisme')} /></Field>
         <Field label="Type"><select className={inputCls} value={v.type} onChange={set('type')}><option value="onm_fixe">Fixe (ONM)</option><option value="mobile">Mobile / portable</option><option value="locale">Locale (partenaire)</option></select></Field>
         <Field label="Latitude"><input className={inputCls} onChange={set('lat')} /></Field>
-        <Field label="Longitude"><input className={inputCls} onChange={set('lon')} /></Field>
+        <Field label="Longitude" hint="négative à l'ouest de Greenwich (Oran, Tlemcen, Sidi Bel Abbès…)"><input className={inputCls} onChange={set('lon')} /></Field>
+        <WilayaHint className="col-span-2" lat={v.lat} lon={v.lon} nom={v.nom} />
         <Field label="Altitude (m)"><input className={inputCls} onChange={set('altitude_m')} /></Field>
         <Field label="Numéro OMM (facultatif)" hint="5 chiffres, ex. 60520 : relie la station à ses messages SYNOP"><input className={inputCls} maxLength={5} onChange={set('wmo_id')} /></Field>
         <Field label="Mode d'acquisition"><select className={inputCls} value={v.acquisition_mode} onChange={set('acquisition_mode')}>{['api', 'csv', 'excel', 'service_web', 'iot', 'saisie_manuelle', 'import_fichier'].map((m) => <option key={m}>{m}</option>)}</select></Field>
@@ -366,6 +368,7 @@ function EditResource({ kind, row, onClose, onDone }: { kind: keyof typeof EDIT_
           : <Field key={f.k} label={f.label} hint={f.hint}>{f.type === 'select'
             ? <select className={inputCls} value={v[f.k] ?? ''} onChange={(e) => setV({ ...v, [f.k]: e.target.value })}>{f.options!.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>
             : <input className={inputCls} value={v[f.k] ?? ''} onChange={(e) => setV({ ...v, [f.k]: e.target.value })} />}</Field>)}
+        <WilayaHint className="col-span-2" lat={v.lat} lon={v.lon} nom={v.nom ?? row?.nom} />
         <p className="col-span-2 text-xs text-gray-500">Changer les coordonnées recalcule la wilaya{kind === 'stations' ? ' et s\'inscrit dans l\'historique des positions de la station' : ''}. Chaque modification est inscrite au journal d'audit (valeurs avant / après).</p>
         <div className="col-span-2"><ErrorMsg error={err} /></div>
         <div className="col-span-2 flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Annuler</Button><Button disabled={busy} onClick={save}>{busy ? 'Enregistrement…' : 'Enregistrer'}</Button></div>
@@ -402,6 +405,7 @@ function NewResource({ kind, open, onClose, onDone }: { kind: 'lookouts' | 'came
           : <Field label="Altitude (m)"><input className={inputCls} value={v.altitude_m ?? ''} onChange={set('altitude_m')} /></Field>}
         <Field label="Latitude (degrés décimaux)"><input className={inputCls} value={v.lat ?? ''} onChange={set('lat')} placeholder="36.70" /></Field>
         <Field label="Longitude (négative à l'ouest)"><input className={inputCls} value={v.lon ?? ''} onChange={set('lon')} placeholder="4.05" /></Field>
+        <WilayaHint className="col-span-2" lat={v.lat} lon={v.lon} nom={v.nom} />
         {kind === 'lookouts' ? <>
           <Field label="Rayon de visibilité (km)"><input type="number" className={inputCls} value={v.visibility_radius_km} onChange={set('visibility_radius_km')} /></Field>
           <Field label="Commune"><input className={inputCls} value={v.commune ?? ''} onChange={set('commune')} /></Field>
@@ -620,6 +624,7 @@ function CreateDrone({ open, onClose, onDone }: { open: boolean; onClose: () => 
         <Field label="Télépilote"><input className={inputCls} value={v.operator_name ?? ''} onChange={set('operator_name')} /></Field>
         <Field label="Base – latitude"><input className={inputCls} value={v.lat} onChange={set('lat')} /></Field>
         <Field label="Base – longitude"><input className={inputCls} value={v.lon} onChange={set('lon')} /></Field>
+        <WilayaHint className="col-span-2" lat={v.lat} lon={v.lon} />
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={v.has_visible_cam} onChange={set('has_visible_cam')} /> Caméra visible</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={v.has_thermal_cam} onChange={set('has_thermal_cam')} /> Caméra thermique</label>
         <div className="col-span-2"><ErrorMsg error={err} /></div>

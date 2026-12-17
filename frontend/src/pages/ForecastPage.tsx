@@ -4,7 +4,8 @@
  */
 import { classIndex, RISK_CLASS_COLORS } from '@fdz/shared';
 import { useState } from 'react';
-import { Button, Card, cx, Empty, ErrorMsg, Field, Modal, ago, fmtDate, inputCls, useData } from '../components/ui';
+import { tr } from '../i18n';
+import { Button, Card, cx, Empty, ErrorMsg, Field, Modal, ago, dateLocale, fmtDate, inputCls, useData } from '../components/ui';
 import { useRealtime } from '../services/realtime';
 import { api } from '../services/api';
 import { useAuth, useTerritoryFilter } from '../services/auth';
@@ -14,7 +15,7 @@ const SRC_TAG: Record<string, string> = { manuel: 'bg-blue-100 text-blue-800', o
 const SRC_SHORT: Record<string, string> = { manuel: 'saisie', onm: 'ONM', open_meteo: 'Open-Meteo', api: 'API' };
 const dayLabel = (d: string, today: string) => {
   const n = Math.round((Date.parse(d) - Date.parse(today)) / 86400000);
-  return `${n === 0 ? 'Aujourd\'hui' : `J+${n}`} · ${new Date(`${d}T12:00:00Z`).toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: '2-digit' })}`;
+  return `${n === 0 ? tr('Aujourd\'hui') : `${tr('J+')}${n}`} · ${new Date(`${d}T12:00:00Z`).toLocaleDateString(dateLocale(), { weekday: 'short', day: '2-digit', month: '2-digit' })}`;
 };
 
 function FwiChip({ v, src }: { v: number | null | undefined; src?: string }) {

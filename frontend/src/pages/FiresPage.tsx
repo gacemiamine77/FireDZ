@@ -8,7 +8,7 @@ import { useRealtime } from '../services/realtime';
 import MapView, { type MapHandle } from '../maps/MapView';
 import SimulationsPanel from '../fires/SimulationsPanel';
 import { FireEditModal, HistoryImport, HistoryStats } from '../fires/HistoryTools';
-import { Button, Card, cx, DemoTag, Empty, ErrorMsg, Field, fmtDate, inputCls, Modal, useData } from '../components/ui';
+import { Button, Card, cx, DemoTag, Empty, ErrorMsg, Field, dateLocale, fmtDate, inputCls, Modal, useData } from '../components/ui';
 
 const FIRE_STATUS: Record<string, string> = { actif: 'bg-red-100 text-red-800', maitrise: 'bg-amber-100 text-amber-800', eteint: 'bg-gray-100 text-gray-600' };
 
@@ -93,7 +93,7 @@ function FireDetail({ id, onBack }: { id: string; onBack: () => void }) {
     const ev = d.data.evolution as any[];
     const perims = {
       type: 'FeatureCollection',
-      features: ev.map((p, i) => ({ type: 'Feature', geometry: p.geometry, properties: { i, n: ev.length, label: new Date(p.observed_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) } })).reverse(),
+      features: ev.map((p, i) => ({ type: 'Feature', geometry: p.geometry, properties: { i, n: ev.length, label: new Date(p.observed_at).toLocaleTimeString(dateLocale(), { hour: '2-digit', minute: '2-digit' }) } })).reverse(),
     };
     const fresh = { type: 'FeatureCollection', features: ev.filter((p) => p.new_burned_geometry).slice(-1).map((p) => ({ type: 'Feature', geometry: p.new_burned_geometry, properties: {} })) };
     const ign = { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [d.data.lon, d.data.lat] }, properties: {} }] };
@@ -146,7 +146,7 @@ function FireDetail({ id, onBack }: { id: string; onBack: () => void }) {
           {ev.length > 1 && (
             <div className="mt-4 h-48">
               <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={ev.map((p) => ({ ...p, t: new Date(p.observed_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) }))}>
+                <ComposedChart data={ev.map((p) => ({ ...p, t: new Date(p.observed_at).toLocaleTimeString(dateLocale(), { hour: '2-digit', minute: '2-digit' }) }))}>
                   <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="t" fontSize={11} /><YAxis fontSize={11} /><Tooltip /><Legend />
                   <Bar dataKey="increment_ha" name="Nouvellement brûlé (ha)" fill="#fb923c" /><Line dataKey="area_ha" name="Surface totale (ha)" stroke="#9a3412" />
                 </ComposedChart>

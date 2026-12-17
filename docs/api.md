@@ -270,6 +270,7 @@ Source de facteur `{ "type": "theme", "theme": "routes" }` : toutes les couches 
 | POST | `/resources/cameras` | `resources.manage` | création (v0.20) ; `stream_url` conservée, jamais renvoyée |
 | PATCH | `/resources/lookouts/:id/status`, `/resources/cameras/:id/status` | `resources.manage` | `{ status }` ; compte de wilaya : sa wilaya seulement |
 
+| GET | `/resources/localiser?lat=&lon=&nom=` | `resources.read` | wilaya du point et avertissements (signe de la longitude, inversion, nom évoquant une autre wilaya) (v0.21.1) |
 | PUT | `/resources/{stations,lookouts,cameras,drones}/:id` | `resources.manage` (drones : `drones.manage`) | modification des attributs et des coordonnées (v0.21) ; audit avant / après |
 | GET | `/satellite-nrt/detections` | `alerts.read` | `{ detections, hors_algerie: { nombre, distance_min_km, distance_mediane_km, a_moins_de_10_km, par_source } }` ; `hors_algerie=1` pour les inclure |
 

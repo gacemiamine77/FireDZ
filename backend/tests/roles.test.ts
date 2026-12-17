@@ -233,3 +233,21 @@ describe('détections satellitaires hors d\'Algérie', () => {
   });
 });
 
+
+describe('localisation pendant la saisie', () => {
+  const loc = (q: any) => request(app).get('/api/resources/localiser').query(q).set(as('wilaya15'));
+  it('Sidi Bel Abbès : longitude sans signe moins détectée', async () => {
+    const ok = await loc({ lat: 35.2, lon: -0.61667, nom: 'Station de Sidi Bel Abbès' });
+    expect(ok.body).toMatchObject({ wilaya_code: 22, hors_territoire: false, avertissements: [] });
+    const bad = await loc({ lat: 35.2, lon: 0.61667, nom: 'Station de Sidi Bel Abbès' });
+    expect(bad.body.wilaya_code).not.toBe(22);
+    expect(bad.body.avertissements.join(' ')).toMatch(/évoque Sidi Bel Abbès/);
+    expect(bad.body.avertissements.join(' ')).toMatch(/NÉGATIVE : -0\.61667 placerait le point dans la wilaya Sidi Bel Abbès/);
+  });
+  it('latitude et longitude inversées ; point en mer', async () => {
+    const swapped = await loc({ lat: -0.61667, lon: 35.2 });
+    expect(swapped.body.hors_territoire).toBe(true);
+    expect(swapped.body.avertissements.join(' ')).toMatch(/inversées/);
+    expect((await loc({ lat: 38.5, lon: 5 })).body.hors_territoire).toBe(true);
+  });
+});

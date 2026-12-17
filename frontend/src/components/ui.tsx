@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ALERT_STATUS_LABELS, SOURCE_LABELS, type AlertStatus, type PriorityLevel, type SourceType } from '@fdz/shared';
+import { getLang } from '../i18n/runtime';
 
 export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
 
@@ -99,19 +100,25 @@ export function ErrorMsg({ error }: { error: unknown }) {
   return <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{(error as Error).message ?? String(error)}</div>;
 }
 
+/** Locale d'affichage des dates : chiffres latins dans les deux langues (usage algérien). */
+export function dateLocale() {
+  return getLang() === 'ar' ? 'ar-DZ-u-nu-latn' : 'fr-DZ';
+}
+
 export function fmtDate(d?: string | Date | null, withSeconds = false) {
   if (!d) return '—';
   const x = new Date(d);
-  return x.toLocaleString('fr-DZ', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', ...(withSeconds ? { second: '2-digit' } : {}) });
+  return x.toLocaleString(dateLocale(), { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...(withSeconds ? { second: '2-digit' } : {}) });
 }
 
 export function ago(d?: string | Date | null) {
   if (!d) return '—';
   const s = (Date.now() - new Date(d).getTime()) / 1000;
-  if (s < 60) return 'à l\'instant';
-  if (s < 3600) return `il y a ${Math.round(s / 60)} min`;
-  if (s < 86400) return `il y a ${Math.round(s / 3600)} h`;
-  return `il y a ${Math.round(s / 86400)} j`;
+  const ar = getLang() === 'ar';
+  if (s < 60) return ar ? 'الآن' : 'à l\'instant';
+  if (s < 3600) return ar ? `منذ ${Math.round(s / 60)} د` : `il y a ${Math.round(s / 60)} min`;
+  if (s < 86400) return ar ? `منذ ${Math.round(s / 3600)} سا` : `il y a ${Math.round(s / 3600)} h`;
+  return ar ? `منذ ${Math.round(s / 86400)} يوم` : `il y a ${Math.round(s / 86400)} j`;
 }
 
 /** Hook de chargement de données avec rechargement manuel. */

@@ -5,7 +5,7 @@
 import { useState } from 'react';
 import { api, getToken } from '../../services/api';
 import { useAuth } from '../../services/auth';
-import { Button, Card, cx, Empty, ErrorMsg, Field, fmtDate, inputCls, useData } from '../../components/ui';
+import { Button, Card, cx, Empty, ErrorMsg, Field, dateLocale, fmtDate, inputCls, useData } from '../../components/ui';
 
 const TYPE_LABEL: Record<string, string> = { manuelle: 'manuelle', avant_reinitialisation: 'avant réinitialisation', avant_restauration: 'avant restauration (sécurité)' };
 const TABLES: Record<string, string> = {
@@ -49,7 +49,7 @@ export default function DataPanel() {
             <tbody>{list.data.sauvegardes.map((b: any) => (
               <tr key={b.id} className="border-b border-gray-100">
                 <td className="py-1">{fmtDate(b.created_at)}</td><td>{TYPE_LABEL[b.type] ?? b.type}{b.note ? ` – ${b.note}` : ''}</td><td>{b.cree_par ?? '—'}</td>
-                <td>{b.lignes.toLocaleString('fr-FR')}</td><td>{size(b.taille)}</td>
+                <td>{b.lignes.toLocaleString(dateLocale())}</td><td>{size(b.taille)}</td>
                 <td className="text-right">{b.present ? <Button size="sm" variant="ghost" onClick={() => download(b).catch(setErr)}>Télécharger</Button> : <span className="text-gray-400">fichier absent du serveur</span>}</td>
               </tr>))}</tbody></table>)}
       </Card>
@@ -93,7 +93,7 @@ function ResetCard({ onDone }: { onDone: () => void }) {
           <div className="mb-1 text-xs font-semibold">1. Aperçu (rien n'est modifié)</div>
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => step(async () => setPreview(await api('/admin/donnees/reinitialisation/apercu', { body: o })))}>Calculer ce qui serait supprimé</Button>
           {preview && <div className="mt-2 text-xs">
-            <b>{total.toLocaleString('fr-FR')} ligne(s)</b> seraient supprimées : {Object.entries(preview.tables).sort((a: any, b: any) => b[1] - a[1]).map(([t, n]: any) => `${tl(t)} ${n}`).join(' · ')}
+            <b>{total.toLocaleString(dateLocale())} ligne(s)</b> seraient supprimées : {Object.entries(preview.tables).sort((a: any, b: any) => b[1] - a[1]).map(([t, n]: any) => `${tl(t)} ${n}`).join(' · ')}
             {real > 0 && <p className="mt-1 font-semibold text-red-700">Attention : {real} ligne(s) RÉELLES liées à des données de démonstration seraient aussi supprimées ({Object.entries(preview.lignes_reelles_liees).map(([t, n]: any) => `${tl(t)} ${n}`).join(', ')}).</p>}
             {preview.avertissements.map((a: string, i: number) => <p key={i} className="text-amber-700">{a}</p>)}
           </div>}
@@ -124,7 +124,7 @@ function ResetCard({ onDone }: { onDone: () => void }) {
         </div>
         <ErrorMsg error={err} />
         {done && <div className="rounded bg-green-50 p-2 text-xs text-green-800">
-          Réinitialisation faite : {Object.values(done.tables as Record<string, number>).reduce((a, n) => a + n, 0).toLocaleString('fr-FR')} ligne(s) supprimée(s). Sauvegarde préalable : <code>{done.sauvegarde}</code>.
+          Réinitialisation faite : {Object.values(done.tables as Record<string, number>).reduce((a, n) => a + n, 0).toLocaleString(dateLocale())} ligne(s) supprimée(s). Sauvegarde préalable : <code>{done.sauvegarde}</code>.
           {o.comptes_demo && <> Les comptes de démonstration ont été supprimés. <button className="underline" onClick={() => logout?.()}>Se reconnecter</button></>}
         </div>}
       </div>

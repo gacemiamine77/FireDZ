@@ -6,3 +6,8 @@ html, body, #root { height: 100%; }
 .ol-scale-line { background: rgba(22, 58, 40, 0.75); }
 .ol-zoom { top: .5em; inset-inline-start: .5em; left: auto; }
 [dir='rtl'] .ol-zoom { right: .5em; }
+
+/* Graphiques en arabe : le tracé reste de gauche à droite (axes, graduations), seuls les textes sont en arabe */
+[dir='rtl'] .recharts-wrapper { direction: ltr; }
+[dir='rtl'] .recharts-wrapper text { unicode-bidi: plaintext; }
+[dir='rtl'] .recharts-legend-wrapper, [dir='rtl'] .recharts-tooltip-wrapper { direction: rtl; }

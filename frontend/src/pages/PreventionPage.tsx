@@ -8,7 +8,7 @@ import { RISK_CLASS_COLORS, RISK_CLASS_LABELS } from '@fdz/shared';
 import { api } from '../services/api';
 import { useAuth, useTerritoryFilter } from '../services/auth';
 import MapView, { type MapHandle } from '../maps/MapView';
-import { Button, Card, cx, DemoTag, Empty, ErrorMsg, Field, fmtDate, inputCls, Modal, useData } from '../components/ui';
+import { Button, Card, cx, DemoTag, Empty, ErrorMsg, Field, dateLocale, fmtDate, inputCls, Modal, useData } from '../components/ui';
 import UnitsPanel from './prevention/UnitsPanel';
 
 type Tab = 'carte' | 'wilayas' | 'deploiement' | 'moyens';
@@ -111,7 +111,7 @@ function RiskTab({ q, ov, loading }: { q: any; ov: any; loading: boolean }) {
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-8">
         <Kpi label="Cellules prioritaires" value={s.cellules} hint="Cellules de ~5 km de côté au-dessus du seuil" />
-        <Kpi label="Surface approx." value={`${s.surface_km2_approx.toLocaleString('fr')} km²`} />
+        <Kpi label="Surface approx." value={`${s.surface_km2_approx.toLocaleString(dateLocale())} km²`} />
         <Kpi label={`dont ${RISK_CLASS_LABELS[4]}`} value={s.tres_eleve} tone={s.tres_eleve ? 'bad' : undefined} />
         <Kpi label="Surveillées (vigie / caméra)" value={`${s.surveillees_pct} %`} tone={s.surveillees_pct < 50 ? 'bad' : 'ok'} hint="Dans le champ de vision d'une vigie opérationnelle ou le secteur théorique d'une caméra" />
         <Kpi label={`Atteintes en ≤ ${ov.seuil.delai_cible_min} min`} value={`${s.delai_respecte_pct} %`} tone={s.delai_respecte_pct < 50 ? 'bad' : 'ok'} hint="Moyen de lutte disponible le plus rapide (estimation)" />

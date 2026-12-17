@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { api } from '../services/api';
 import { useAuth } from '../services/auth';
 import { useRealtime } from '../services/realtime';
-import { Button, Card, cx, DemoTag, Empty, ErrorMsg, fmtDate, inputCls, useData, ago } from '../components/ui';
+import { Button, Card, cx, DemoTag, Empty, ErrorMsg, dateLocale, fmtDate, inputCls, useData, ago } from '../components/ui';
 import { SAT_COLORS, satFamily } from '../maps/catalog';
 
 const ETAT: Record<string, [string, string]> = {
@@ -151,7 +151,7 @@ export default function SatellitePage() {
               <ResponsiveContainer>
                 <LineChart data={chart.data} margin={{ top: 8, right: 24, bottom: 4, left: 0 }}>
                   <CartesianGrid stroke="#eef0f2" vertical={false} />
-                  <XAxis dataKey="heure" tickFormatter={(v) => new Date(v).toLocaleTimeString('fr-DZ', { hour: '2-digit', minute: '2-digit' })} tick={{ fontSize: 11, fill: '#666' }} stroke="#d1d5db" />
+                  <XAxis dataKey="heure" tickFormatter={(v) => new Date(v).toLocaleTimeString(dateLocale(), { hour: '2-digit', minute: '2-digit' })} tick={{ fontSize: 11, fill: '#666' }} stroke="#d1d5db" />
                   <YAxis unit=" min" tick={{ fontSize: 11, fill: '#666' }} stroke="#d1d5db" width={60} />
                   <Tooltip labelFormatter={(v) => fmtDate(v as string)} formatter={(v: any, n: any) => [`${v} min`, n]} />
                   <Legend wrapperStyle={{ fontSize: 12 }} />

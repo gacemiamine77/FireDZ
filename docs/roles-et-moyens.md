@@ -51,6 +51,14 @@ Règles :
 - Un code ou un numéro OMM déjà utilisé est refusé.
 - Chaque modification est inscrite au journal d'audit, avec les valeurs avant et après. L'adresse du flux d'une caméra n'y figure jamais, et n'est jamais affichée : le champ « Nouvelle adresse » vide la laisse inchangée.
 
+## La wilaya d'un moyen est déduite de ses coordonnées (v0.21.1)
+
+On ne saisit pas la wilaya : la plateforme la déduit des coordonnées. Pendant la saisie, chaque formulaire (station, poste de vigie, caméra, drone, moyen de lutte, et leurs fiches de modification) affiche la wilaya où tombe le point. Il signale aussi les erreurs fréquentes :
+- **longitude sans signe moins** : les wilayas à l'ouest du méridien de Greenwich (Tlemcen, Aïn Témouchent, Oran, Sidi Bel Abbès, Mascara, Saïda, Naâma, El Bayadh, Béchar, Tindouf, Adrar…) ont une longitude **négative**. Par exemple, Sidi Bel Abbès 60520 est à 35,2 N, −0,61667 ; avec +0,61667, le point tombe dans la wilaya de Tiaret. Le formulaire le signale quand le nom du moyen évoque une autre wilaya que celle trouvée ;
+- **latitude et longitude inversées**, et **point hors d'Algérie**.
+
+Pour corriger un moyen mal placé : bouton **Modifier**, puis corriger la longitude. La wilaya est recalculée, et pour une station, la correction est inscrite dans l'historique des positions.
+
 ## Ajouter toutes les stations synoptiques de l'ONM
 
 Carte **Observations SYNOP** de l'onglet Stations météo, encadré « Ajouter les stations synoptiques depuis une liste officielle ».

@@ -2,7 +2,8 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../../services/api';
 import { useAuth } from '../../services/auth';
-import { Button, Card, DemoTag, Empty, ErrorMsg, Field, fmtDate, inputCls, Modal, useData } from '../../components/ui';
+import WilayaHint from '../../components/WilayaHint';
+import { Button, Card, DemoTag, Empty, ErrorMsg, Field, dateLocale, fmtDate, inputCls, Modal, useData } from '../../components/ui';
 import { UNIT_STATUS_COLORS } from '../../maps/catalog';
 
 export const UNIT_TYPES: Record<string, string> = {
@@ -64,7 +65,7 @@ export default function UnitsPanel() {
                 <td className="px-2"><UnitStatus s={u.statut} /></td>
                 <td className="px-2">{u.base_nom ?? '—'}{u.wilaya && <span className="text-gray-400"> · {u.wilaya}</span>}</td>
                 <td className="px-2">{u.fire_code ? <a className="text-red-700 underline" href={`/suivi/${u.fire_id}`}>{u.fire_code}</a> : u.plan_reference ?? '—'}</td>
-                <td className="px-2 text-right">{u.effectif ?? '—'}</td><td className="px-2 text-right">{u.capacite_eau_l?.toLocaleString('fr') ?? '—'}</td>
+                <td className="px-2 text-right">{u.effectif ?? '—'}</td><td className="px-2 text-right">{u.capacite_eau_l?.toLocaleString(dateLocale()) ?? '—'}</td>
                 <td className="px-2 text-right">{u.vitesse_kmh ? `${Math.round(u.vitesse_kmh)} km/h` : 'défaut'}</td>
                 <td className="px-2 text-gray-500">{fmtDate(u.position_at)}</td>
                 <td className="whitespace-nowrap px-2 text-right">
@@ -116,6 +117,7 @@ function CreateUnit({ open, unit, onClose, onDone }: { open: boolean; unit?: any
         <Field label="Nom de la base"><input className={inputCls} value={f.base_nom ?? ''} onChange={set('base_nom')} placeholder="Unité secondaire de …" /></Field>
         <Field label="Longitude de la base"><input required type="number" step="any" className={inputCls} value={f.base_lon ?? ''} onChange={set('base_lon')} /></Field>
         <Field label="Latitude de la base"><input required type="number" step="any" className={inputCls} value={f.base_lat ?? ''} onChange={set('base_lat')} /></Field>
+        <WilayaHint className="col-span-2" lat={f.base_lat} lon={f.base_lon} nom={`${f.nom ?? ''} ${f.base_nom ?? ''}`} />
         <Field label="Effectif"><input type="number" className={inputCls} value={f.effectif ?? ''} onChange={set('effectif')} /></Field>
         <Field label="Capacité en eau (L)"><input type="number" className={inputCls} value={f.capacite_eau_l ?? ''} onChange={set('capacite_eau_l')} /></Field>
         <Field label="Vitesse moyenne (km/h)" hint="Vide = valeur par défaut du type (paramètres de prévention)"><input type="number" className={inputCls} value={f.vitesse_kmh ?? ''} onChange={set('vitesse_kmh')} /></Field>

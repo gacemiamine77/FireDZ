@@ -1,6 +1,8 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, Fragment, useContext, useEffect, useState, type ReactNode } from 'react';
+import { setRuntimeLang, tr } from './runtime';
 
 export type Lang = 'fr' | 'ar';
+export { tr };
 
 const dict = {
   fr: {
@@ -64,7 +66,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
     try { localStorage.setItem('fdz.lang', lang); } catch { /* ignore */ }
   }, [lang]);
-  return <Ctx.Provider value={{ lang, setLang, t: (k) => dict[lang][k] ?? dict.fr[k] }}>{children}</Ctx.Provider>;
+  setRuntimeLang(lang); // avant le rendu des enfants : la traduction à l'affichage suit la langue choisie
+  // clé = langue : toute l'interface est reconstruite au changement de langue
+  return <Ctx.Provider value={{ lang, setLang, t: (k) => dict[lang][k] ?? dict.fr[k] }}><Fragment key={lang}>{children}</Fragment></Ctx.Provider>;
 }
 
 export const useI18n = () => useContext(Ctx);

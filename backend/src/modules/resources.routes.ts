@@ -50,6 +50,40 @@ async function assertOwn(req: any, table: string, id: string) {
   if (r && r.wilaya_code !== scope.wilaya) throw new HttpError(403, `Moyen de la wilaya ${r.wilaya_code} : sa modification revient à cette wilaya (consultation seulement)`);
 }
 
+/**
+ * Localisation d'un point pendant la saisie : wilaya trouvée, et indices d'erreur fréquents
+ * (longitude sans signe moins à l'ouest de Greenwich, latitude et longitude inversées, nom qui évoque une autre wilaya).
+ */
+const norm = (x: string) => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+resourcesRouter.get(
+  '/localiser',
+  requirePerm('resources.read'),
+  ah(async (req, res) => {
+    const q = parse(z.object({ lon: z.coerce.number().min(-180).max(180), lat: z.coerce.number().min(-90).max(90), nom: z.string().max(200).optional() }), req.query);
+    const name = async (code: number | null) => (code ? (await one(`SELECT nom_fr FROM wilayas WHERE code = $1`, [code]))?.nom_fr ?? null : null);
+    const here = await wilayaOfPoint(q.lon, q.lat);
+    const out: any = { wilaya_code: here.code, wilaya: await name(here.code), approximatif: here.approx, hors_territoire: here.code == null, avertissements: [] as string[] };
+    // la wilaya évoquée par le nom (ex. « Sidi Bel Abbès » dans « Station de Sidi Bel Abbès »)
+    let named: { code: number; nom_fr: string } | null = null;
+    if (q.nom) {
+      const n = ` ${norm(q.nom)} `;
+      const all = await query(`SELECT code, nom_fr FROM wilayas ORDER BY length(nom_fr) DESC`);
+      named = all.find((w) => n.includes(` ${norm(w.nom_fr)} `)) ?? null;
+    }
+    const flip = q.lon > 0 ? await wilayaOfPoint(-q.lon, q.lat) : null;
+    const swap = await wilayaOfPoint(q.lat, q.lon);
+    if (out.hors_territoire) {
+      out.avertissements.push(swap.code ? `Point hors d'Algérie ; latitude et longitude inversées ? (inversées, le point serait dans la wilaya ${await name(swap.code)})` : 'Point hors d\'Algérie : vérifier les coordonnées');
+      if (flip?.code) out.avertissements.push(`Avec une longitude NÉGATIVE (${-q.lon}), le point serait dans la wilaya ${await name(flip.code)}.`);
+    } else if (named && named.code !== here.code) {
+      out.avertissements.push(`Le nom évoque ${named.nom_fr}, mais ce point est dans la wilaya ${out.wilaya}.`);
+      if (flip?.code === named.code) out.avertissements.push(`Longitude sans signe moins ? Les wilayas à l'ouest de Greenwich (${named.nom_fr} en fait partie) ont une longitude NÉGATIVE : ${-q.lon} placerait le point dans la wilaya ${named.nom_fr}.`);
+    }
+    out.wilaya_du_nom = named?.nom_fr ?? null;
+    res.json(out);
+  }),
+);
+
 // ======================= Stations météorologiques =======================
 resourcesRouter.get(
   '/stations',

@@ -48,9 +48,9 @@ export default function RiskPage() {
         )}
       </div>
       <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-        <b>Distinctions :</b> le <b>danger</b> dépend de la météo du jour (FWI) ; la <b>susceptibilité</b> est la propension spatiale à l'éclosion apprise sur l'historique ;
-        le <b>risque</b> combine susceptibilité, danger et enjeux exposés ; le <b>comportement</b> potentiel du feu relève des simulations de propagation.
-        Aucune de ces classes n'est une probabilité calibrée.
+        <b>Distinctions :</b> <b>Danger</b> : dépend de la météo du jour (FWI). <b>Susceptibilité</b> : propension spatiale à l'éclosion, apprise sur l'historique.
+        {' '}<b>Risque</b> : combine susceptibilité, danger et enjeux exposés. <b>Comportement</b> : potentiel du feu, relève des simulations de propagation.
+        {' '}Aucune de ces classes n'est une probabilité calibrée.
       </div>
       <ErrorMsg error={err} />{msg && <div className="rounded bg-emerald-50 p-2 text-sm text-emerald-800">{msg}</div>}
       {!sim.data?.available && <div className="rounded bg-gray-100 p-2 text-xs text-gray-700">Moteur scientifique Python indisponible : apprentissage et simulations désactivés (les cartes de danger restent calculables). Démarrer avec <code>npm run science</code>.</div>}
@@ -101,7 +101,7 @@ export default function RiskPage() {
             <table className="w-full text-sm">
               <thead><tr className="border-b text-xs text-gray-500"><th className="py-1 text-start">Algorithme</th><th className="text-end">AUC ROC spatiale</th><th className="text-end">AUC PR spatiale</th><th className="text-end">Brier (non calibré)</th><th className="text-end">AUC ROC temporelle</th><th className="text-start ps-3">Années test</th><th className="text-start ps-3">Modèle exporté</th><th></th></tr></thead>
               <tbody>{latestSusModels.map((m: any) => {
-                const sp = m.metrics.validation_spatiale, tp = m.metrics.validation_temporelle;
+                const sp = m.metrics?.validation_spatiale ?? {}, tp = m.metrics?.validation_temporelle ?? {};
                 return (
                   <tr key={m.id} className={cx('cursor-pointer border-b last:border-0 hover:bg-gray-50', shown?.id === m.id && 'bg-forest-50')} onClick={() => setSelModel(m.id)}>
                     <td className="py-1.5">{ALGO_LABEL[m.algorithm]} {m.active && <span className="rounded bg-forest-700 px-1 text-[10px] text-white">ACTIF</span>} <DemoTag show={m.is_demo} /></td>

@@ -4,7 +4,7 @@ import { api } from '../services/api';
 import { useAuth } from '../services/auth';
 import { useRealtime } from '../services/realtime';
 import MapView from '../maps/MapView';
-import { Button, Card, cx, DemoTag, Empty, ErrorMsg, Field, fmtDate, inputCls, useData } from '../components/ui';
+import { Button, Card, cx, DemoTag, Empty, ErrorMsg, Field, dateLocale, fmtDate, inputCls, useData } from '../components/ui';
 
 const MODEL_COLORS: Record<string, string> = { rothermel_mtt: '#dc2626', huygens_ellipse: '#2563eb', hybride_calibre: '#7c3aed', ia_emulateur_rf: '#059669' };
 const HORIZONS = [15, 30, 60, 120, 360];
@@ -26,7 +26,7 @@ function WindCard({ summary, weather }: { summary: any; weather: any }) {
       <p className="mb-2 text-xs text-gray-600">{weather?.forecast_source ?? 'Vent supposé constant : ni mesure après le départ, ni prévision horaire disponible.'}</p>
       {v.serie.length > 0 && <div className="flex flex-wrap gap-1 text-[11px]">{pts.map((p: any, i: number) => (
         <span key={i} className={cx('rounded border px-1.5 py-0.5', p.origine === 'observation' ? 'border-blue-300 bg-blue-50' : p.origine === 'prevision' ? 'border-violet-300 bg-violet-50' : 'border-gray-300')}>
-          {new Date(p.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })} · {p.kmh == null ? '?' : Math.round(p.kmh)} km/h du {p.from == null ? '?' : Math.round(p.from)}° <i className="text-gray-500">{ORIGINE[p.origine] ?? p.origine}</i>
+          {new Date(p.at).toLocaleTimeString(dateLocale(), { hour: '2-digit', minute: '2-digit' })} · {p.kmh == null ? '?' : Math.round(p.kmh)} km/h du {p.from == null ? '?' : Math.round(p.from)}° <i className="text-gray-500">{ORIGINE[p.origine] ?? p.origine}</i>
         </span>))}{v.serie.length > 13 && <span className="text-gray-400">… {v.serie.length - 13} de plus</span>}</div>}
     </Card>
   );
@@ -223,7 +223,7 @@ function SimulationView({ fire, view, onClose }: { fire: any; view: { cid?: stri
     if (!details.data || h === null) return [];
     const out: any[] = [{
       id: 'obs', fit: true,
-      geojson: { type: 'FeatureCollection', features: observed.map((p) => ({ type: 'Feature', geometry: p.geometry, properties: { t: new Date(p.observed_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) } })) },
+      geojson: { type: 'FeatureCollection', features: observed.map((p) => ({ type: 'Feature', geometry: p.geometry, properties: { t: new Date(p.observed_at).toLocaleTimeString(dateLocale(), { hour: '2-digit', minute: '2-digit' }) } })) },
       style: (f: any) => new Style({ stroke: new Stroke({ color: '#111827', width: 1.5 }), fill: new Fill({ color: 'rgba(17,24,39,0.12)' }), text: new Text({ text: `observé ${f.get('t')}`, font: '10px sans-serif', overflow: true }) }),
     }];
     if (showZones && comp.data?.zones?.divergence) {

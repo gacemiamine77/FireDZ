@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import 'ol/ol.css';
+import { tr } from '../i18n/runtime';
 import OlMap from 'ol/Map';
 import View from 'ol/View';
 import TileLayer from 'ol/layer/Tile';
@@ -117,7 +118,11 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(p, ref) {
     const iv = p.initialView ?? { lon: 3.0, lat: 35.2, zoom: 6 };
     const m = new OlMap({
       target: el.current!,
-      controls: defaultControls().extend([new ScaleLine({ units: 'metric' })]),
+      controls: defaultControls({
+        zoomOptions: { zoomInTipLabel: tr('Zoom in'), zoomOutTipLabel: tr('Zoom out') },
+        rotateOptions: { tipLabel: tr('Reset rotation') },
+        attributionOptions: { tipLabel: tr('Attributions') },
+      }).extend([new ScaleLine({ units: 'metric' })]),
       view: new View({ center: fromLonLat([iv.lon, iv.lat]), zoom: iv.zoom, minZoom: 4, maxZoom: 19 }),
     });
     for (const def of LAYERS.filter((d) => d.available && d.apiLayer)) {
@@ -222,11 +227,11 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(p, ref) {
         let txt: string;
         if (p.measure === 'line') {
           const l = getLength(g as LineString);
-          txt = l < 1000 ? `${Math.round(l)} m` : `${(l / 1000).toFixed(2).replace('.', ',')} km`;
+          txt = l < 1000 ? `${Math.round(l)} ${tr('m')}` : `${(l / 1000).toFixed(2).replace('.', ',')} ${tr('km')}`;
         } else {
           const a = getArea(g as Polygon);
           const per = getLength(new LineString((g as Polygon).getCoordinates()[0]));
-          txt = `${a < 1e6 ? `${(a / 10000).toFixed(2).replace('.', ',')} ha` : `${(a / 1e6).toFixed(2).replace('.', ',')} km² (${Math.round(a / 10000).toLocaleString('fr')} ha)`} · périmètre ${(per / 1000).toFixed(2).replace('.', ',')} km`;
+          txt = `${a < 1e6 ? `${(a / 10000).toFixed(2).replace('.', ',')} ${tr('ha')}` : `${(a / 1e6).toFixed(2).replace('.', ',')} ${tr('km²')} (${Math.round(a / 10000).toLocaleString()} ${tr('ha')})`} · ${tr('périmètre')} ${(per / 1000).toFixed(2).replace('.', ',')} ${tr('km')}`;
         }
         feat.set('mesure', txt);
         propsRef.current.onMeasure?.(txt);

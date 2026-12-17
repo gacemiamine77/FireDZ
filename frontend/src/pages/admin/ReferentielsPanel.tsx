@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, uploadForm } from '../../services/api';
 import { useAuth } from '../../services/auth';
-import { Button, Card, cx, ErrorMsg, Field, fmtDate, inputCls, useData } from '../../components/ui';
+import { Button, Card, cx, ErrorMsg, Field, dateLocale, fmtDate, inputCls, useData } from '../../components/ui';
 
 const LAYERS = [
   ['forests', 'Massifs forestiers (polygones)'],
@@ -101,7 +101,7 @@ function RecalcCard() {
           {' '}{x.facteurs.filter((f: any) => !f.calcule_national).map((f: any) => f.nom).join(', ')}.</p>}
         <div className="flex items-center gap-3">
           <Button size="sm" disabled={busy || !!x.prochain_possible} onClick={go}>{busy ? 'Recalcul en cours…' : 'Recalculer ma wilaya'}</Button>
-          {x.prochain_possible && !busy && <span className="text-xs text-gray-500">Possible à partir de {new Date(x.prochain_possible).toLocaleTimeString('fr-DZ')}</span>}
+          {x.prochain_possible && !busy && <span className="text-xs text-gray-500">Possible à partir de {new Date(x.prochain_possible).toLocaleTimeString(dateLocale())}</span>}
         </div>
         {x.dernier && <div className="rounded border p-2 text-xs">
           <div className="mb-1">Dernier recalcul : {fmtDate(x.dernier.started_at)}{x.dernier.demande_par_nom ? ` par ${x.dernier.demande_par_nom}` : ''} —
