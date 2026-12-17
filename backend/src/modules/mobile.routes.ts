@@ -21,7 +21,8 @@ import { requireAuth, requirePerm, verifyToken } from '../middleware/auth';
 import { audit } from '../services/audit';
 import { emit } from '../realtime/io';
 import { ingestObservation } from '../alerts/engine';
-import { closeWithResult, startMission } from '../missions/ordres';
+import { closeWithResult, needsValidation, notifyConstat, notifyMissionPhoto, startMission } from '../missions/ordres';
+import { keepCopy, sendMedia } from '../services/mediaStore';
 
 export const mobileRouter = Router();
 const mediaDir = path.join(config.uploadDir, 'media');
@@ -113,7 +114,10 @@ async function processItem(req: any, it: z.infer<typeof syncItem>) {
         await tx((c) => startMission(c, m, req.user.id, new Date(it.created_at)));
       } else {
         if (!['validee', 'en_cours'].includes(m.status)) return { status: 'conflit', server_id: m.id, server_state: { status: m.status, result: m.result }, message: 'Mission déjà clôturée sur le serveur' };
-        spotted = await tx((c) => closeWithResult(c, m, { result: p.result ?? null, comment: String(p.comment ?? '(application mobile)').slice(0, 2000), lon: p.lon ?? null, lat: p.lat ?? null }, req.user.id, new Date(it.created_at)));
+        const decider = hasPermission(req.user.role, 'alerts.update_status');
+        const comment = String(p.comment ?? '(application mobile)').slice(0, 2000);
+        spotted = await tx((c) => closeWithResult(c, m, { result: p.result ?? null, comment, lon: p.lon ?? null, lat: p.lat ?? null }, req.user.id, new Date(it.created_at), decider));
+        if (needsValidation(m, decider)) notifyConstat(m, p.result, comment).catch(() => {});
       }
       if (spotted?.ingest) {
         const r = await ingestObservation(spotted.ingest);
@@ -168,12 +172,16 @@ mobileRouter.post('/media', requirePerm('observations.create'), upload.single('f
     const ex = await one(`SELECT id FROM media_files WHERE client_uuid = $1`, [b.client_uuid]);
     if (ex) { fs.unlink(req.file.path, () => {}); return res.json({ id: ex.id, duplicate: true }); }
   }
+  // photos de mission ou d'alerte : copie dans la base (le disque du serveur ne survit pas aux redémarrages)
+  const blob = b.kind !== 'video' && ['mission', 'alert'].includes(b.owner_type)
+    ? await keepCopy(fs.readFileSync(req.file.path), req.file.mimetype) : { id: null };
   const r = await one(
-    `INSERT INTO media_files (owner_type, owner_id, kind, path, mime, geom, taken_at, uploaded_by, client_uuid)
-     VALUES ($1,$2,$3,$4,$5, CASE WHEN $6::float8 IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint($6,$7),4326) END, $8, $9, $10) RETURNING id`,
-    [b.owner_type, b.owner_id, b.kind, path.basename(req.file.path), req.file.mimetype, b.lon ?? null, b.lat ?? null, b.taken_at ?? null, req.user!.id, b.client_uuid ?? null]);
+    `INSERT INTO media_files (owner_type, owner_id, kind, path, mime, geom, taken_at, uploaded_by, client_uuid, blob_id)
+     VALUES ($1,$2,$3,$4,$5, CASE WHEN $6::float8 IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint($6,$7),4326) END, $8, $9, $10, $11) RETURNING id`,
+    [b.owner_type, b.owner_id, b.kind, path.basename(req.file.path), req.file.mimetype, b.lon ?? null, b.lat ?? null, b.taken_at ?? null, req.user!.id, b.client_uuid ?? null, blob.id]);
   await audit(req, 'media.upload', b.owner_type, b.owner_id, { media: r!.id, kind: b.kind });
-  res.status(201).json({ id: r!.id });
+  if (b.owner_type === 'mission') { emit('mission:media', { id: b.owner_id }); notifyMissionPhoto(b.owner_id).catch(() => {}); }
+  res.status(201).json({ id: r!.id, copie_base: !!blob.id });
 }));
 
 mobileRouter.get('/media', requirePerm('alerts.read'), ah(async (req, res) => {
@@ -182,9 +190,9 @@ mobileRouter.get('/media', requirePerm('alerts.read'), ah(async (req, res) => {
 }));
 
 mobileRouter.get('/media/:id/file', requirePerm('alerts.read'), ah(async (req, res) => {
-  const m = await one(`SELECT path FROM media_files WHERE id = $1`, [req.params.id]);
+  const m = await one(`SELECT path, mime, blob_id FROM media_files WHERE id = $1`, [req.params.id]);
   if (!m) throw new HttpError(404, 'Média introuvable');
-  res.sendFile(path.join(mediaDir, path.basename(m.path)));
+  await sendMedia(res, m, mediaDir);
 }));
 
 /** Alertes du secteur : wilaya de l'agent, ou rayon autour d'une position fournie. */
@@ -208,19 +216,20 @@ mobileRouter.get('/alerts', requirePerm('alerts.read'), ah(async (req, res) => {
  * territoire pour le responsable des drones (y compris les ordres « demandee » à affecter, affichés pour information).
  */
 mobileRouter.get('/missions', requirePerm('alerts.read'), ah(async (req, res) => {
-  const chief = req.user!.role === 'responsable_drones' || req.user!.role === 'responsable_wilaya';
+  const chief = ['responsable_drones', 'responsable_wilaya', 'operateur_centre'].includes(req.user!.role);
   res.json(await query(
     `SELECT m.id, m.kind, m.alert_id, a.code alert_code, m.fire_id, f.code fire_code, m.resource_type, m.resource_id, m.status, m.proposal, m.validated_at, m.started_at,
             m.is_ordre, m.titre, m.priorite, m.creneau_debut, m.creneau_fin, m.instructions, m.telepilote_nom, m.telepilote_contact, d.code drone_code,
             ST_X(d.geom) drone_lon, ST_Y(d.geom) drone_lat, d.last_telemetry_at drone_vu_at,
-            (m.assigned_to = $1) AS mienne, up.full_name demandeur,
+            (m.assigned_to = $1) AS mienne, up.full_name demandeur, m.constat_statut, m.result, m.result_comment,
             ST_X(c.pt) lon, ST_Y(c.pt) lat, ST_AsGeoJSON(m.zone)::json zone, ROUND((ST_Area(m.zone::geography) / 1e6)::numeric, 2) zone_km2,
             COALESCE(a.location_uncertainty_m, 0) location_uncertainty_m, m.is_demo
        FROM verification_missions m LEFT JOIN alerts a ON a.id = m.alert_id LEFT JOIN fires f ON f.id = m.fire_id
        LEFT JOIN drones d ON m.resource_type = 'drone' AND d.id::text = m.resource_id
        LEFT JOIN users up ON up.id = m.proposed_by
        CROSS JOIN LATERAL (SELECT COALESCE(ST_PointOnSurface(m.zone), a.geom, f.ignition_geom) pt) c
-      WHERE (m.status IN ('validee','en_cours') OR (m.status = 'demandee' AND $2))
+      WHERE (m.status IN ('validee','en_cours') OR (m.status = 'demandee' AND $2)
+             OR (m.status = 'terminee' AND (m.constat_statut = 'a_valider' OR m.closed_at > now() - interval '24 hours') AND ($2 OR $3)))
         AND (m.assigned_to = $1 OR ($2 AND (m.resource_type = 'drone' OR m.is_ordre)) OR $3)
         AND ($4::int[] IS NULL OR m.wilaya_code = ANY($4))
       ORDER BY (m.status = 'en_cours') DESC, (m.priorite = 'urgente') DESC, m.validated_at DESC NULLS LAST`,

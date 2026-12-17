@@ -184,3 +184,76 @@ describe('exécution par le télépilote', () => {
     expect((await pool.query(`SELECT status, result FROM verification_missions WHERE id = $1`, [id3])).rows[0]).toMatchObject({ status: 'terminee', result: 'rien_a_signaler' });
   });
 });
+
+describe('constat du télépilote validé par la wilaya, photos conservées (v0.24)', () => {
+  let id: string, alertId: string, key: string;
+  // petite image JPEG valide (1 × 1 pixel)
+  const jpeg = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=', 'base64');
+
+  beforeAll(async () => {
+    await pool.query(`UPDATE verification_missions SET status = 'annulee', closed_at = now() WHERE resource_id = $1::text AND status IN ('validee','en_cours')`, [drone15]);
+    await pool.query(`UPDATE drones SET status = 'disponible' WHERE id = $1`, [drone15]);
+    const { ingestObservation } = await import('../src/alerts/engine');
+    const c = zone15.coordinates[0][0];
+    const r = await ingestObservation({ sourceType: 'vigie', observedAt: new Date(), lon: c[0] + 0.004, lat: c[1] + 0.004, uncertaintyM: 300,
+      confidence: 0.7, description: 'Fumée (essai constat)', payload: {}, createdBy: null, isDemo: false, idempotencyKey: `essai-constat-${Date.now()}` } as any);
+    alertId = r.alertId;
+    await pool.query(`UPDATE alerts SET status = 'attente_verification', wilaya_code = 15 WHERE id = $1`, [alertId]);
+    const o = await request(app).post('/api/missions/ordres').set(as('wilaya15')).send({ kind: 'verification', alert_id: alertId, titre: 'Vérif constat' });
+    expect(o.status).toBe(201);
+    id = o.body.id;
+    expect((await request(app).post(`/api/missions/${id}/affecter`).set(as('drones')).send(affect())).status).toBe(200);
+    expect((await request(app).post(`/api/missions/${id}/start`).set(as('telepilote'))).status).toBe(200);
+    key = (await request(app).post('/api/admin/api-keys').set(as('admin')).send({ nom: 'Poste photos', scopes: ['drone_telemetry'], resources: ['DRN-ORD-15'] })).body.cle;
+  });
+
+  it('photos du drone : copiées dans la base, visibles dans la mission, servies même si le fichier disparaît', async () => {
+    for (let i = 0; i < 2; i++) {
+      const r = await request(app).post('/api/telemetry/drones/DRN-ORD-15/media').set('X-API-Key', key)
+        .attach('file', jpeg, { filename: 'p.jpg', contentType: 'image/jpeg' }).field('thermal', 'true');
+      expect(r.status).toBe(201);
+      expect(r.body).toMatchObject({ mission: id, copie_base: true });
+    }
+    const imgs = await request(app).get(`/api/missions/${id}/images`).set(as('wilaya15'));
+    expect(imgs.status).toBe(200);
+    expect(imgs.body.photos.length).toBe(2);
+    expect(imgs.body).toMatchObject({ drone: 'DRN-ORD-15', en_vol: true });
+    // une seule notification « photos » pour deux photos rapprochées
+    const n = (await pool.query(`SELECT count(*)::int n FROM notifications WHERE title LIKE 'Photos de la mission drone : Vérif constat'`)).rows[0].n;
+    expect(n).toBe(1);
+    // fichier effacé (redémarrage du serveur) : la copie de la base prend le relais
+    const fs = await import('node:fs');
+    const row = (await pool.query(`SELECT path FROM drone_media WHERE mission_id = $1 LIMIT 1`, [id])).rows[0];
+    fs.unlinkSync(row.path);
+    const ph = imgs.body.photos.find((p: any) => true);
+    const got = await request(app).get(ph.url).set(as('wilaya15'));
+    expect(got.status).toBe(200);
+    expect(got.headers['content-type']).toMatch(/image\/jpeg/);
+  });
+
+  it('« feu confirmé » du télépilote : l\'alerte attend la décision de la wilaya', async () => {
+    const r = await request(app).post(`/api/missions/${id}/result`).set(as('telepilote')).send({ result: 'feu_confirme', comment: 'Flammes visibles en lisière' });
+    expect(r.status).toBe(200);
+    expect(r.body.constat_a_valider).toBe(true);
+    expect((await pool.query(`SELECT status FROM alerts WHERE id = $1`, [alertId])).rows[0].status).toBe('en_verification');
+    expect((await pool.query(`SELECT constat_statut FROM verification_missions WHERE id = $1`, [id])).rows[0].constat_statut).toBe('a_valider');
+    const n = (await pool.query(`SELECT level, target_roles::text[] r FROM notifications WHERE title LIKE 'Constat du télépilote : FEU VU%' ORDER BY id DESC LIMIT 1`)).rows[0];
+    expect(n.level).toBe('alerte_prioritaire');
+    expect(n.r).toEqual(expect.arrayContaining(['responsable_wilaya', 'operateur_centre']));
+  });
+
+  it('le télépilote et le responsable des drones ne décident pas', async () => {
+    for (const u of ['telepilote', 'drones']) expect((await request(app).post(`/api/missions/${id}/constat`).set(as(u)).send({ decision: 'confirmer' })).status).toBe(403);
+  });
+
+  it('la wilaya confirme après avoir vu les images : alerte confirmée, décision tracée', async () => {
+    expect((await request(app).post(`/api/missions/${id}/constat`).set(as('wilaya15')).send({ decision: 'infirmer' })).status).toBe(400);
+    const r = await request(app).post(`/api/missions/${id}/constat`).set(as('wilaya15')).send({ decision: 'confirmer', commentaire: 'Vu sur les photos thermiques' });
+    expect(r.status).toBe(200);
+    expect((await pool.query(`SELECT status FROM alerts WHERE id = $1`, [alertId])).rows[0].status).toBe('confirmee');
+    const m = (await pool.query(`SELECT constat_statut, constat_decision, constat_valide_par FROM verification_missions WHERE id = $1`, [id])).rows[0];
+    expect(m).toMatchObject({ constat_statut: 'valide', constat_decision: 'confirmer' });
+    expect(m.constat_valide_par).toBeTruthy();
+    expect((await request(app).post(`/api/missions/${id}/constat`).set(as('wilaya15')).send({ decision: 'confirmer' })).status).toBe(409);
+  });
+});

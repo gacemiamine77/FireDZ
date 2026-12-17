@@ -42,6 +42,8 @@ export async function saveSession(t: string | null, user: any) {
   else { await SecureStore.deleteItemAsync('token'); await SecureStore.deleteItemAsync('user'); }
 }
 export const getUser = () => currentUser;
+/** En-tête d'authentification pour les images protégées (photos de mission). */
+export const authHeaders = (): Record<string, string> => (token ? { Authorization: `Bearer ${token}` } : {});
 
 export class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
 
@@ -71,7 +73,11 @@ export type Lang = 'fr' | 'ar';
 const T = {
   fr: {
     report: 'Signaler', myReports: 'Mes signalements', map: 'Carte', notices: 'Consignes', settings: 'Réglages', alerts: 'Alertes', missions: 'Missions',
-    observe: 'Observation', lookout: 'Vigie', summary: 'Synthèse',
+    observe: 'Observation', lookout: 'Vigie', summary: 'Synthèse', drones: 'Drones',
+    pendingDecision: 'Constat du télépilote – à décider', pilotSaw: 'Constat', confirmFire: 'Confirmer l\'incendie', reject: 'Infirmer', recheck: 'Nouvelle vérification',
+    decisionComment: 'Commentaire (obligatoire pour infirmer ou re-vérifier)', photos: 'Photos', noPhotos: 'Aucune photo reçue pour l\'instant.',
+    decided: 'Décision enregistrée.', needOnline: 'Décision impossible hors connexion.', liveHint: 'Flux vidéo en direct : sur la plateforme web (dossier de l\'alerte).',
+    pilotProposal: 'Votre constat sera soumis à la décision du responsable de wilaya ou du centre, avec vos photos.',
     reportTitle: 'Signaler un feu', smoke: 'Fumée', flames: 'Flammes', useGps: 'Utiliser ma position', positionOk: 'Position enregistrée', addPhoto: 'Prendre une photo',
     description: 'Description (facultatif)', phone: 'Téléphone (facultatif, réservé aux services habilités)', send: 'Envoyer', queued: 'Enregistré : sera transmis dès le retour du réseau',
     sent: 'Transmis', pending: 'En attente de transmission', failed: 'Échec', reference: 'Référence', status: 'Statut', emergency: 'Danger immédiat : Protection civile 14',
@@ -104,7 +110,11 @@ const T = {
   },
   ar: {
     report: 'إبلاغ', myReports: 'بلاغاتي', map: 'الخريطة', notices: 'التعليمات', settings: 'الإعدادات', alerts: 'الإنذارات', missions: 'المهام',
-    observe: 'ملاحظة', lookout: 'المراقبة', summary: 'ملخص',
+    observe: 'ملاحظة', lookout: 'المراقبة', summary: 'ملخص', drones: 'الطائرات المسيّرة',
+    pendingDecision: 'معاينة الطيار عن بُعد – بانتظار القرار', pilotSaw: 'المعاينة', confirmFire: 'تأكيد الحريق', reject: 'نفي', recheck: 'تحقق جديد',
+    decisionComment: 'تعليق (إلزامي للنفي أو لإعادة التحقق)', photos: 'الصور', noPhotos: 'لم تُستلم أي صورة بعد.',
+    decided: 'سُجّل القرار.', needOnline: 'لا يمكن اتخاذ القرار دون اتصال.', liveHint: 'البث المباشر للفيديو: على المنصة (ملف الإنذار).',
+    pilotProposal: 'ستُعرض معاينتك مع صورك على قرار مسؤول الولاية أو المركز.',
     reportTitle: 'الإبلاغ عن حريق', smoke: 'دخان', flames: 'لهب', useGps: 'استخدام موقعي', positionOk: 'تم تسجيل الموقع', addPhoto: 'التقاط صورة',
     description: 'وصف (اختياري)', phone: 'الهاتف (اختياري، للمصالح المؤهلة فقط)', send: 'إرسال', queued: 'تم الحفظ: سيُرسل عند عودة الشبكة',
     sent: 'أُرسل', pending: 'في انتظار الإرسال', failed: 'فشل', reference: 'المرجع', status: 'الحالة', emergency: 'خطر فوري: الحماية المدنية 14',

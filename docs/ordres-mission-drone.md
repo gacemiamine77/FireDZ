@@ -67,6 +67,50 @@ Elle propose :
 Tout fonctionne hors connexion : les actions sont envoyées au retour du réseau. Le responsable des drones voit aussi
 les ordres « à affecter » ; l'affectation elle-même se fait sur la plateforme web.
 
+## Qui confirme l'alerte après un vol de vérification (v0.24)
+
+**Le télépilote rend un constat ; la wilaya décide.**
+
+1. Pendant le vol, les photos du drone arrivent dans la mission :
+   - photos prises par la passerelle du poste de pilotage, ou sur demande (« Demander une photo ») ;
+   - photos prises avec l'application Drones.
+
+   Le flux vidéo à faible cadence (1 à 2 images par seconde) s'affiche en direct.
+2. Le demandeur est prévenu des nouvelles photos, sur la plateforme et sur le téléphone du responsable de wilaya.
+   Ce n'est pas à chaque photo : au plus une notification toutes les 5 minutes par mission, car une photo toutes les
+   30 s noierait les autres notifications.
+3. À la fin du vol, le télépilote saisit son **constat** : feu vu, pas de feu ou indéterminé, avec un compte rendu.
+   **L'alerte n'est pas confirmée pour autant** : elle reste « en cours de vérification ». Le responsable de wilaya et
+   l'opérateur du centre reçoivent une notification prioritaire : « Constat du télépilote : FEU VU – alerte … à
+   confirmer ou infirmer ».
+4. Le responsable de wilaya, ou l'opérateur du centre, ouvre le **dossier de l'alerte**. Sous « Vérification », il
+   trouve le constat, le flux en direct (si le drone vole encore), les photos de la mission, et trois boutons :
+   - **Confirmer l'incendie** : l'alerte est confirmée et le bouton « Ouvrir un dossier incendie » apparaît ;
+   - **Infirmer** (commentaire obligatoire) : l'alerte est non confirmée ;
+   - **Nouvelle vérification** (commentaire obligatoire) : l'alerte attend une autre vérification.
+
+   La décision peut différer du constat. Elle est nominative, horodatée, et inscrite dans l'historique de l'alerte et
+   dans le journal d'audit.
+5. Les mêmes photos et les mêmes boutons sont dans l'application **Responsables**, onglet « Drones ». La décision
+   y demande une connexion au réseau.
+
+Qui décide : les comptes qui ont le droit de changer le statut d'une alerte (`alerts.update_status`), c'est-à-dire le
+responsable de wilaya, l'opérateur du centre et l'administrateur national. Le télépilote et le responsable des drones
+ne décident pas. Si une personne qui a ce droit saisit elle-même le résultat (par exemple un responsable de wilaya qui
+pilote), sa saisie vaut décision. Si quelqu'un change le statut de l'alerte directement, le constat en attente est
+classé.
+
+Ce circuit concerne les vérifications **par drone**. Pour un agent forestier envoyé à pied, son résultat met toujours
+à jour l'alerte directement, comme avant.
+
+### Conservation des photos
+
+Le disque du serveur est effacé à chaque redémarrage sur Render, et l'offre gratuite redémarre après 15 minutes
+d'inactivité. Chaque photo de mission est donc aussi **copiée dans la base** (table `media_blobs`). Paramètre
+`stockage_medias` : 150 Mo au total et 3 Mo par photo par défaut. Au-delà, la photo reste seulement sur le disque :
+elle s'affiche tant que le serveur ne redémarre pas, puis « Photo perdue ». La vidéo n'est pas conservée : seule la
+dernière image du flux est gardée en mémoire.
+
 ## API
 
 | Méthode | Chemin | Droit |
@@ -78,6 +122,8 @@ les ordres « à affecter » ; l'affectation elle-même se fait sur la plateform
 | `POST` | `/api/missions/:id/refuser` | idem, motif obligatoire |
 | `POST` | `/api/missions/:id/start`, `/result`, `/close` | `missions.record_result` ; le télépilote seulement pour ses missions |
 | `GET` | `/api/missions/massifs` | `missions.propose` : massifs du territoire et surface survolée |
+| `GET` | `/api/missions/:id/images` | `alerts.read` : photos de la mission (drone et application) |
+| `POST` | `/api/missions/:id/constat` | `alerts.update_status` : `{decision: confirmer \| infirmer \| reverifier, commentaire}` |
 
 Pour la passerelle du poste de pilotage, l'ordre d'une reconnaissance a l'action `balayer_la_zone_et_photographier`. Il
 porte la zone, le nom du télépilote, la priorité, les consignes et le créneau. Le simulateur de drones l'exécute par

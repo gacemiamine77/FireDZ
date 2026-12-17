@@ -117,7 +117,11 @@ describe('corrélation et cycle de vie d\'une alerte', () => {
     expect(v.body.notice).toMatch(/télépilote/);
     expect((await request(app).post(`/api/missions/${m.body.id}/start`).set(auth('drones'))).status).toBe(200);
     expect((await pool.query('SELECT status FROM drones WHERE id = $1', [drone.resourceId])).rows[0].status).toBe('en_mission');
-    await request(app).post(`/api/missions/${m.body.id}/result`).set(auth('drones')).send({ result: 'feu_confirme', comment: 'Front visible en caméra thermique' });
+    const res = await request(app).post(`/api/missions/${m.body.id}/result`).set(auth('drones')).send({ result: 'feu_confirme', comment: 'Front visible en caméra thermique' });
+    // v0.24 : le constat de vol attend la décision de la wilaya ou du centre (le responsable des drones ne confirme pas)
+    expect(res.body.constat_a_valider).toBe(true);
+    expect((await request(app).get(`/api/alerts/${alertId}`).set(auth('operateur'))).body.status).toBe('en_verification');
+    expect((await request(app).post(`/api/missions/${m.body.id}/constat`).set(auth('operateur')).send({ decision: 'confirmer', commentaire: 'Vu sur les images' })).status).toBe(200);
     const d = await request(app).get(`/api/alerts/${alertId}`).set(auth('operateur'));
     expect(d.body.status).toBe('confirmee');
     expect(d.body.history.map((h: any) => h.to_status)).toEqual(expect.arrayContaining(['en_verification', 'confirmee']));

@@ -110,6 +110,10 @@ alertsRouter.post(
       if (['faux_signalement', 'non_confirmee'].includes(body.status) && !body.comment)
         throw new HttpError(400, 'Un commentaire justificatif est obligatoire pour infirmer une alerte');
       await setAlertStatus(req.params.id, body.status, req.user!.id, body.comment ?? null, c);
+      // décision prise directement sur l'alerte : un constat de télépilote en attente est classé
+      if (!['nouvelle', 'attente_verification', 'en_verification'].includes(body.status))
+        await c.query(`UPDATE verification_missions SET constat_statut = 'ecarte', constat_motif = 'Décision prise directement sur l''alerte', constat_valide_par = $2, constat_valide_at = now()
+                        WHERE alert_id = $1 AND constat_statut = 'a_valider'`, [req.params.id, req.user!.id]);
       await audit(req, 'alert.status', 'alert', req.params.id, { from: a.status, to: body.status, comment: body.comment }, c);
     });
     emit('alert:upsert', { id: req.params.id });

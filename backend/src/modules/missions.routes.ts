@@ -11,7 +11,12 @@ import { droneCandidates } from '../alerts/verification';
 import { pool } from '../database/pool';
 import { broadcastNotifications, createNotification } from '../services/notifications';
 import { sendPushMulti, sendPushToUsers } from '../services/push';
-import { assertCanFly, closeWithResult, KIND_LABELS, MAX_ZONE_KM2, missionPoint, pilotsFor, RESULTS, startMission, type MissionKind } from '../missions/ordres';
+import { assertCanFly, closeWithResult, KIND_LABELS, MAX_ZONE_KM2, missionPoint, needsValidation, notifyConstat, pilotsFor, RESULTS, startMission, type MissionKind } from '../missions/ordres';
+import { hasPermission } from '@fdz/shared';
+import { sendMedia } from '../services/mediaStore';
+import { setAlertStatus } from '../alerts/engine';
+import { config } from '../config';
+import path from 'node:path';
 
 export const missionsRouter = Router();
 missionsRouter.param('id', territoryParam(`SELECT wilaya_code w FROM verification_missions WHERE id::text = $1`, 'Mission'));
@@ -26,6 +31,7 @@ missionsRouter.get(
               m.executor_status, m.executor_updated_at, m.validation_comment,
               m.is_ordre, m.titre, m.priorite, m.creneau_debut, m.creneau_fin, m.instructions, m.massif_id,
               m.assigned_to, m.telepilote_nom, m.telepilote_contact, m.assigned_at, m.alerte_signalee_id,
+              m.constat_statut, m.constat_decision, m.constat_valide_at, m.constat_motif,
               d.code AS drone_code, up.full_name AS demandeur, ua.full_name AS affecte_par,
               ROUND((ST_Area(m.zone::geography) / 1e6)::numeric, 2) AS zone_km2,
               ST_X(ST_PointOnSurface(COALESCE(m.zone, a.geom, f.ignition_geom))) AS lon, ST_Y(ST_PointOnSurface(COALESCE(m.zone, a.geom, f.ignition_geom))) AS lat,
@@ -117,15 +123,17 @@ missionsRouter.post(
     if (!['validee', 'en_cours'].includes(m.status)) throw new HttpError(409, 'Mission non active');
     assertCanFly(req, m);
     const out = await tx(async (c) => {
-      const r = await closeWithResult(c, m, body, req.user!.id, new Date());
+      const r = await closeWithResult(c, m, body, req.user!.id, new Date(), hasPermission(req.user!.role, 'alerts.update_status'));
       await audit(req, 'mission.result', 'mission', m.id, body, c);
       return r;
     });
     const alerte = await raiseSpottedFire(m, out);
     emit('alert:upsert', { id: m.alert_id });
     emit('mission:upsert', { id: m.id });
-    await notifyOutcome(m, `${m.titre ?? KIND_LABELS[m.kind as MissionKind]} : mission terminée (${body.result.replace(/_/g, ' ')})`, body.comment);
-    res.json({ ok: true, alerte_creee: alerte });
+    const aValider = needsValidation(m, hasPermission(req.user!.role, 'alerts.update_status'));
+    if (aValider) await notifyConstat(m, body.result, body.comment);
+    else await notifyOutcome(m, `${m.titre ?? KIND_LABELS[m.kind as MissionKind]} : mission terminée (${body.result.replace(/_/g, ' ')})`, body.comment);
+    res.json({ ok: true, alerte_creee: alerte, constat_a_valider: aValider });
   }),
 );
 
@@ -364,4 +372,69 @@ missionsRouter.get('/massifs', requirePerm('missions.propose'), ah(async (req, r
             ROUND((ST_Area(ST_ConvexHull(m.geom)::geography) / 1e6)::numeric, 1) zone_km2,
             ST_AsGeoJSON(ST_ConvexHull(m.geom), 5)::json zone
        FROM forest_massifs m WHERE ($1::int[] IS NULL OR m.wilaya_code = ANY($1)) ORDER BY m.wilaya_code, m.nom LIMIT 500`, [scope]));
+}));
+
+// ------------------------------------------------------------------ Constat et images (v0.24)
+
+/**
+ * POST /api/missions/:id/constat { decision, commentaire } : la wilaya (ou le centre) valide le constat du télépilote
+ * après avoir vu les images. confirmer → alerte confirmée (le dossier incendie peut être ouvert) ; infirmer → non confirmée ;
+ * reverifier → l'alerte attend une nouvelle vérification. La décision peut différer du constat : elle est tracée.
+ */
+missionsRouter.post('/:id/constat', requirePerm('alerts.update_status'), ah(async (req, res) => {
+  const b = parse(z.object({ decision: z.enum(['confirmer', 'infirmer', 'reverifier']), commentaire: z.string().trim().max(2000).optional() }), req.body);
+  if (b.decision !== 'confirmer' && (b.commentaire ?? '').length < 5) throw new HttpError(400, 'Commentaire obligatoire (5 caractères au moins) pour infirmer ou demander une nouvelle vérification');
+  const m = await one(`SELECT m.*, a.status alert_status, a.code alert_code FROM verification_missions m LEFT JOIN alerts a ON a.id = m.alert_id WHERE m.id = $1`, [req.params.id]);
+  if (!m) throw new HttpError(404, 'Mission introuvable');
+  if (m.constat_statut !== 'a_valider') throw new HttpError(409, 'Aucun constat en attente de décision pour cette mission');
+  const own = await decisionWilaya(req);
+  if (own && m.wilaya_code !== own) throw new HttpError(403, 'Décision limitée aux alertes de votre wilaya');
+  const target = ({ confirmer: 'confirmee', infirmer: 'non_confirmee', reverifier: 'attente_verification' } as const)[b.decision];
+  const open = ['nouvelle', 'attente_verification', 'en_verification'].includes(m.alert_status);
+  await tx(async (c) => {
+    if (!open) {
+      await c.query(`UPDATE verification_missions SET constat_statut = 'ecarte', constat_motif = $2 WHERE id = $1`, [m.id, `Alerte déjà ${m.alert_status}`]);
+      return;
+    }
+    const pilote = m.telepilote_nom ?? 'télépilote';
+    await setAlertStatus(m.alert_id, target, req.user!.id,
+      `Constat du ${pilote} (${String(m.result).replace(/_/g, ' ')} : ${m.result_comment ?? ''}) – décision : ${b.decision}${b.commentaire ? ` – ${b.commentaire}` : ''}`, c);
+    await c.query(`UPDATE verification_missions SET constat_statut = 'valide', constat_decision = $2, constat_valide_par = $3, constat_valide_at = now(), constat_motif = $4 WHERE id = $1`,
+      [m.id, b.decision, req.user!.id, b.commentaire ?? null]);
+    await audit(req, 'mission.constat', 'mission', m.id, { decision: b.decision, constat: m.result, alerte: m.alert_code }, c);
+  });
+  if (!open) throw new HttpError(409, `Alerte déjà ${m.alert_status} : constat classé sans décision`);
+  emit('alert:upsert', { id: m.alert_id });
+  emit('mission:upsert', { id: m.id });
+  res.json({ ok: true, alerte: target });
+}));
+
+/** GET /api/missions/:id/images : photos du drone et de l'application pour la mission, et état du flux vidéo. */
+missionsRouter.get('/:id/images', requirePerm('alerts.read'), ah(async (req, res) => {
+  const m = await one(`SELECT m.id, m.status, m.wilaya_code, m.resource_type, d.code drone_code FROM verification_missions m
+                         LEFT JOIN drones d ON m.resource_type = 'drone' AND d.id::text = m.resource_id WHERE m.id = $1`, [req.params.id]);
+  if (!m) throw new HttpError(404, 'Mission introuvable');
+  await assertVisible(req, m.wilaya_code, 'Mission');
+  const photos = await query(
+    `SELECT 'drone' src, dm.id::text id, dm.taken_at, ST_X(dm.geom) lon, ST_Y(dm.geom) lat, dm.thermal, dm.simulated, dm.alt_m, dm.heading_deg, NULL par,
+            (dm.blob_id IS NOT NULL) conservee
+       FROM drone_media dm WHERE dm.mission_id = $1
+     UNION ALL
+     SELECT 'app', f.id::text, COALESCE(f.taken_at, f.created_at), ST_X(f.geom), ST_Y(f.geom), f.kind = 'thermique', false, NULL, NULL, u.full_name, (f.blob_id IS NOT NULL)
+       FROM media_files f LEFT JOIN users u ON u.id = f.uploaded_by WHERE f.owner_type = 'mission' AND f.owner_id = $1::text AND f.kind <> 'video'
+     ORDER BY 3 DESC LIMIT 200`, [m.id]);
+  res.json({
+    drone: m.drone_code, en_vol: m.status === 'en_cours',
+    photos: photos.map((p: any) => ({ ...p, url: `/api/missions/media/${p.src}/${p.id}` })),
+  });
+}));
+
+/** Photo d'une mission (disque du serveur, sinon copie de la base). */
+missionsRouter.get('/media/:src(drone|app)/:mid', requirePerm('alerts.read'), ah(async (req, res) => {
+  const m = req.params.src === 'drone'
+    ? await one(`SELECT dm.path, dm.blob_id, dm.mime, v.wilaya_code FROM drone_media dm LEFT JOIN verification_missions v ON v.id = dm.mission_id WHERE dm.id = $1`, [Number(req.params.mid)])
+    : await one(`SELECT f.path, f.blob_id, f.mime, v.wilaya_code FROM media_files f LEFT JOIN verification_missions v ON f.owner_type = 'mission' AND v.id::text = f.owner_id WHERE f.id = $1`, [Number(req.params.mid)]);
+  if (!m) throw new HttpError(404, 'Photo introuvable');
+  if (m.wilaya_code) await assertVisible(req, m.wilaya_code, 'Photo');
+  await sendMedia(res, m, req.params.src === 'app' ? path.join(config.uploadDir, 'media') : undefined);
 }));

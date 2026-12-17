@@ -24,13 +24,13 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
   name: p.name,
   slug: `feux-algerie-${profile}`,
-  version: '0.9.0',
+  version: '0.10.0',
   orientation: 'portrait',
   icon: `${ICONS}/icon.png`,
   userInterfaceStyle: 'light',
   android: {
     package: p.androidPackage,
-    versionCode: 9,
+    versionCode: 10,
     adaptiveIcon: { foregroundImage: `${ICONS}/adaptive-foreground.png`, monochromeImage: `${ICONS}/adaptive-monochrome.png`, backgroundColor: p.color },
     // Localisation uniquement au premier plan (jamais en arrière-plan pour les citoyens)
     permissions: ['ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION', 'CAMERA', 'POST_NOTIFICATIONS'],

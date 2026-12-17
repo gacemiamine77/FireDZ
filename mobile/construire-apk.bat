@@ -98,6 +98,7 @@ set "HTTPJSON=false"
 if "%ALLOW_HTTP%"=="1" set "HTTPJSON=true"
 > compilation.json echo {"profile": "%P%", "apiUrl": "%API_URL%", "allowHttp": !HTTPJSON!, "configPin": "%CONFIG_PIN%"}
 
+call :liberer_android || exit /b 1
 echo --- Generation du projet Android (dossier android) ---
 call npx expo prebuild -p android --clean --no-install
 if errorlevel 1 exit /b 1
@@ -105,14 +106,39 @@ if errorlevel 1 exit /b 1
 echo --- Compilation (la premiere fois : 10 a 20 minutes) ---
 pushd android
 call gradlew.bat assembleRelease
-if errorlevel 1 (popd & exit /b 1)
+set "GRADLE_ERR=%ERRORLEVEL%"
+rem Arrete le demon Gradle : sinon il garde le dossier android verrouille pour l'application suivante
+call gradlew.bat --stop >nul 2>&1
 popd
+if not "%GRADLE_ERR%"=="0" exit /b 1
 
 set "SRC=android\app\build\outputs\apk\release\app-release.apk"
 if not exist "%SRC%" (echo [ERREUR] APK introuvable : %SRC% & exit /b 1)
-copy /y "%SRC%" "apk\FeuxAlgerie-%P%-0.8.0.apk" >nul
-echo   OK : apk\FeuxAlgerie-%P%-0.8.0.apk
+copy /y "%SRC%" "apk\FeuxAlgerie-%P%-0.10.0.apk" >nul
+echo   OK : apk\FeuxAlgerie-%P%-0.10.0.apk
 exit /b 0
+
+
+rem =====================================================================
+:liberer_android
+rem Le dossier android est supprime puis regenere pour chaque application. Sous Windows, il reste
+rem souvent verrouille par le demon Gradle d'une compilation precedente (erreur EBUSY).
+if not exist "android" exit /b 0
+echo --- Liberation du dossier android (arret de Gradle) ---
+if exist "android\gradlew.bat" (pushd android & call gradlew.bat --stop >nul 2>&1 & popd)
+for /l %%N in (1,1,5) do (
+  if exist "android" rmdir /s /q "android" >nul 2>&1
+  if exist "android" timeout /t 3 /nobreak >nul
+)
+if not exist "android" exit /b 0
+echo.
+echo [ERREUR] Le dossier android est encore utilise par un autre programme :
+echo   - fermez Android Studio s'il a ouvert ce projet ;
+echo   - fermez les fenetres de l'Explorateur et les terminaux ouverts DANS le dossier android ;
+echo   - dans VS Code, fermez le dossier android s'il est ouvert ;
+echo   - en dernier recours : taskkill /f /im java.exe  (arrete toutes les compilations Java en cours)
+echo Puis supprimez le dossier mobile\android a la main et relancez le script.
+exit /b 1
 
 
 rem =====================================================================

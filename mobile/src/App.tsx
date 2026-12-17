@@ -12,7 +12,7 @@ import { AppCtx, TabBar } from './ui';
 import { MyReportsScreen, ReportScreen } from './screens/citizen';
 import { DangerScreen, SafetyScreen } from './screens/safety';
 import { LoginScreen, MapScreen, NoticesScreen, SettingsScreen } from './screens/common';
-import { AlertsScreen, LookoutScreen, ManagementScreen, MissionsScreen, ObservationScreen } from './screens/pro';
+import { AlertsScreen, DroneMissionsScreen, LookoutScreen, ManagementScreen, MissionsScreen, ObservationScreen } from './screens/pro';
 
 /** Onglets par profil : chaque application n'embarque que les écrans de son public. */
 const TABS: Record<string, [string, Parameters<typeof translate>[1], () => JSX.Element][]> = {
@@ -20,7 +20,7 @@ const TABS: Record<string, [string, Parameters<typeof translate>[1], () => JSX.E
   'forest-agent': [['alerts', 'alerts', AlertsScreen], ['observe', 'observe', ObservationScreen], ['missions', 'missions', MissionsScreen], ['map', 'map', MapScreen], ['settings', 'settings', SettingsScreen]],
   lookout: [['lookout', 'lookout', LookoutScreen], ['alerts', 'alerts', AlertsScreen], ['notices', 'notices', NoticesScreen], ['settings', 'settings', SettingsScreen]],
   'drone-operator': [['missions', 'missions', MissionsScreen], ['map', 'map', MapScreen], ['alerts', 'alerts', AlertsScreen], ['settings', 'settings', SettingsScreen]],
-  management: [['summary', 'summary', ManagementScreen], ['alerts', 'alerts', AlertsScreen], ['map', 'map', MapScreen], ['notices', 'notices', NoticesScreen], ['settings', 'settings', SettingsScreen]],
+  management: [['summary', 'summary', ManagementScreen], ['alerts', 'alerts', AlertsScreen], ['drones', 'drones', DroneMissionsScreen], ['map', 'map', MapScreen], ['notices', 'notices', NoticesScreen], ['settings', 'settings', SettingsScreen]],
 };
 
 export default function App() {

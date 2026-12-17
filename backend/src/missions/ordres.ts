@@ -15,6 +15,8 @@ import { hasPermission } from '@fdz/shared';
 import { HttpError } from '../api/http';
 import { one, query, type Db } from '../database/pool';
 import { setAlertStatus } from '../alerts/engine';
+import { broadcastNotifications, createNotification } from '../services/notifications';
+import { sendPushMulti } from '../services/push';
 
 export const MISSION_KINDS = ['reconnaissance', 'verification', 'suivi_incendie'] as const;
 export type MissionKind = (typeof MISSION_KINDS)[number];
@@ -59,7 +61,15 @@ export interface ResultInput { result?: string | null; comment: string; lon?: nu
  * Clôture d'une mission avec son résultat. Retourne, pour une reconnaissance où un départ de feu est repéré,
  * l'observation à transmettre au moteur d'alertes APRÈS la transaction (une alerte à vérifier, jamais un incendie confirmé).
  */
-export async function closeWithResult(c: PoolClient, m: any, r: ResultInput, userId: string, at: Date) {
+/**
+ * Un vol de VÉRIFICATION par drone donne un constat que la wilaya valide (v0.24) : le résultat ne change pas le
+ * statut de l'alerte, sauf si la personne qui le saisit a elle-même le droit de décider (alerts.update_status).
+ */
+export function needsValidation(m: any, decider: boolean) {
+  return m.kind === 'verification' && m.resource_type === 'drone' && !decider;
+}
+
+export async function closeWithResult(c: PoolClient, m: any, r: ResultInput, userId: string, at: Date, decider = true) {
   const kind = m.kind as MissionKind;
   const allowed = RESULTS[kind] ?? [];
   if (kind !== 'suivi_incendie' && !allowed.includes(r.result ?? ''))
@@ -76,7 +86,9 @@ export async function closeWithResult(c: PoolClient, m: any, r: ResultInput, use
       WHERE id = $1`,
     [m.id, at, kind === 'suivi_incendie' ? null : r.result, r.comment, point?.lon ?? null, point?.lat ?? null]);
   if (m.resource_type === 'drone' && m.resource_id) await c.query(`UPDATE drones SET status = 'disponible' WHERE id::text = $1 AND status = 'en_mission'`, [m.resource_id]);
-  if (kind === 'verification' && m.alert_id) {
+  if (needsValidation(m, decider)) {
+    await c.query(`UPDATE verification_missions SET constat_statut = 'a_valider' WHERE id = $1`, [m.id]);
+  } else if (kind === 'verification' && m.alert_id) {
     const a = await one('SELECT status FROM alerts WHERE id = $1', [m.alert_id], c);
     const target = ({ feu_confirme: 'confirmee', pas_de_feu: 'non_confirmee', indetermine: 'attente_verification' } as any)[r.result!];
     if (a && ['nouvelle', 'attente_verification', 'en_verification'].includes(a.status) && a.status !== target)
@@ -93,6 +105,44 @@ export async function closeWithResult(c: PoolClient, m: any, r: ResultInput, use
         },
       }
     : null;
+}
+
+const CONSTAT_LABEL: Record<string, string> = { feu_confirme: 'FEU VU', pas_de_feu: 'pas de feu', indetermine: 'indéterminé' };
+
+/** Après un constat de télépilote : la wilaya et le centre sont prévenus qu'une décision les attend. */
+export async function notifyConstat(m: any, result: string, comment: string) {
+  const code = m.alert_id ? (await one(`SELECT code FROM alerts WHERE id = $1`, [m.alert_id]))?.code : null;
+  const title = `Constat du télépilote : ${CONSTAT_LABEL[result] ?? result} – alerte ${code ?? ''} à confirmer ou infirmer`;
+  const body = `${m.telepilote_nom ?? 'Télépilote'} : ${comment}. Voir les photos dans le dossier de l'alerte, puis décider.`;
+  const n = await createNotification({ level: result === 'feu_confirme' ? 'alerte_prioritaire' : 'alerte', title, body, wilayaCode: m.wilaya_code, alertId: m.alert_id,
+    targetRoles: ['responsable_wilaya', 'operateur_centre'], isDemo: m.is_demo });
+  broadcastNotifications([n]);
+  sendPushMulti([{ audience: 'personnel', wilayaCode: m.wilaya_code, roles: ['responsable_wilaya', 'operateur_centre'] }],
+    { title, body, data: { alert_id: m.alert_id, mission_id: m.id } }).catch(() => {});
+}
+
+/**
+ * Nouvelle photo d'une mission : le demandeur (wilaya, centre) est prévenu, au plus une fois toutes les 5 minutes
+ * par mission (une photo toutes les 30 s ne doit pas noyer les notifications).
+ */
+export async function notifyMissionPhoto(missionId: string | null | undefined) {
+  if (!missionId) return;
+  const m = await one(
+    `UPDATE verification_missions SET derniere_notif_photo = now()
+      WHERE id = $1 AND status IN ('validee', 'en_cours', 'terminee')
+        AND (derniere_notif_photo IS NULL OR derniere_notif_photo < now() - interval '5 minutes')
+      RETURNING id, kind, titre, alert_id, fire_id, wilaya_code, is_demo, telepilote_nom,
+        (SELECT count(*)::int FROM drone_media WHERE mission_id = $1) + (SELECT count(*)::int FROM media_files WHERE owner_type = 'mission' AND owner_id = $1::text) AS n`,
+    [missionId]);
+  if (!m) return;
+  const what = m.titre ?? KIND_LABELS[m.kind as MissionKind];
+  const title = `Photos de la mission drone : ${what}`;
+  const body = `${m.n} photo(s) reçue(s) – à voir dans ${m.alert_id ? "le dossier de l'alerte" : 'Moyens › Drones › Ordres de mission'}.`;
+  const n = await createNotification({ level: 'information', title, body, wilayaCode: m.wilaya_code, alertId: m.alert_id,
+    targetRoles: ['responsable_wilaya', 'operateur_centre'], isDemo: m.is_demo });
+  broadcastNotifications([n]);
+  sendPushMulti([{ audience: 'personnel', wilayaCode: m.wilaya_code, roles: ['responsable_wilaya'] }],
+    { title, body, data: { alert_id: m.alert_id, mission_id: m.id } }).catch(() => {});
 }
 
 /** Démarrage (décollage décidé par le télépilote). */

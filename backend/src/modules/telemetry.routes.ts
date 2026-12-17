@@ -18,6 +18,8 @@ import { setAlertStatus } from '../alerts/engine';
 import { requirePerm } from '../middleware/auth';
 import { territoryParam } from '../services/territory';
 import { audit } from '../services/audit';
+import { keepCopy, sendMedia } from '../services/mediaStore';
+import { notifyMissionPhoto } from '../missions/ordres';
 import { emit } from '../realtime/io';
 import multer from 'multer';
 import { parse as parseCsv } from 'csv-parse/sync';
@@ -313,14 +315,17 @@ machineRouter.post('/drones/:code/media', requireKey('drone_telemetry'),
   fs.writeFileSync(file, req.file.buffer);
   const reqId = b.request_id ? Number(b.request_id) : null;
   const mission = await one(`SELECT id FROM verification_missions WHERE resource_type = 'drone' AND resource_id = $1::text AND status IN ('en_cours','validee') ORDER BY (status = 'en_cours') DESC, proposed_at DESC LIMIT 1`, [d.id]);
+  // copie dans la base : le disque du serveur ne survit pas aux redémarrages (Render)
+  const blob = mission ? await keepCopy(req.file.buffer, req.file.mimetype) : { id: null };
   const m = await one(
-    `INSERT INTO drone_media (drone_id, mission_id, request_id, path, mime, size_bytes, thermal, simulated, taken_at, geom, alt_m, heading_deg)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, CASE WHEN $10::float8 IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint($10,$11),4326) END, $12, $13) RETURNING id`,
+    `INSERT INTO drone_media (drone_id, mission_id, request_id, path, mime, size_bytes, thermal, simulated, taken_at, geom, alt_m, heading_deg, blob_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, CASE WHEN $10::float8 IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint($10,$11),4326) END, $12, $13, $14) RETURNING id`,
     [d.id, mission?.id ?? null, reqId, file, req.file.mimetype, req.file.size, b.thermal === 'true', simulated, ts,
-     hasPos ? lon : null, hasPos ? lat : null, Number(b.alt) || null, Number.isFinite(Number(b.heading)) && b.heading !== undefined && b.heading !== '' ? Number(b.heading) : null]);
+     hasPos ? lon : null, hasPos ? lat : null, Number(b.alt) || null, Number.isFinite(Number(b.heading)) && b.heading !== undefined && b.heading !== '' ? Number(b.heading) : null, blob.id]);
   if (reqId) await query(`UPDATE drone_photo_requests SET status = 'recue', fulfilled_at = now() WHERE id = $1 AND drone_id = $2`, [reqId, d.id]);
-  emit('drone:media', { drone: d.code, media_id: m.id, simulated });
-  res.status(201).json({ id: m.id, mission: mission?.id ?? null, simule: simulated });
+  emit('drone:media', { drone: d.code, media_id: m.id, simulated, mission: mission?.id ?? null });
+  if (mission) { emit('mission:media', { id: mission.id }); notifyMissionPhoto(mission.id).catch(() => {}); }
+  res.status(201).json({ id: m.id, mission: mission?.id ?? null, simule: simulated, copie_base: !!blob.id });
 }));
 
 /** Passerelle : image du flux vidéo (corps brut image/jpeg, en-têtes X-Timestamp et X-Simulated). */
@@ -359,9 +364,9 @@ telemetryRouter.get('/drones/:code/media', requirePerm('resources.read'), ah(asy
 }));
 
 telemetryRouter.get('/media/:id', requirePerm('resources.read'), ah(async (req, res) => {
-  const m = await one(`SELECT path, mime FROM drone_media WHERE id = $1`, [Number(req.params.id)]);
-  if (!m || !fs.existsSync(m.path)) throw new HttpError(404, 'Image introuvable');
-  res.type(m.mime).sendFile(path.resolve(m.path));
+  const m = await one(`SELECT path, mime, blob_id FROM drone_media WHERE id = $1`, [Number(req.params.id)]);
+  if (!m) throw new HttpError(404, 'Image introuvable');
+  await sendMedia(res, m);
 }));
 
 telemetryRouter.get('/drones/:code/frame', requirePerm('resources.read'), ah(async (req, res) => {

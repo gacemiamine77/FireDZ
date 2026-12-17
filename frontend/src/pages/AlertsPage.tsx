@@ -5,6 +5,7 @@ import { api, protectedMediaUrl } from '../services/api';
 import { useAuth, useTerritoryFilter } from '../services/auth';
 import { useRealtime } from '../services/realtime';
 import { NewOrder } from './drones/DroneOrders';
+import MissionImages from './drones/MissionImages';
 import { ago, Button, Card, cx, DemoTag, Empty, ErrorMsg, Field, fmtDate, inputCls, LEVEL_COLORS, Modal, PriorityBadge, SourceChip, StatusBadge, useData } from '../components/ui';
 
 export default function AlertsPage() {
@@ -225,7 +226,9 @@ function AlertDetail({ id, onBack }: { id: string; onBack: () => void }) {
               <div key={m.id} className="rounded border p-2 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div><span className="font-medium uppercase">{m.resource_type ?? 'ordre drone'}</span> {m.proposal?.code ?? ''} – <span className="font-semibold">{m.status === 'demandee' ? 'à affecter par le responsable des drones' : m.status}</span>
-                    {m.result && <span> · résultat : <b>{m.result.replace('_', ' ')}</b></span>}</div>
+                    {m.result && (m.constat_statut === 'a_valider'
+                      ? <span> · constat du télépilote : <b>{({ feu_confirme: 'feu vu', pas_de_feu: 'pas de feu', indetermine: 'indéterminé' } as any)[m.result] ?? m.result}</b> <span className="text-amber-700">(décision à prendre)</span></span>
+                      : <span> · résultat : <b>{m.result.replace(/_/g, ' ')}</b></span>)}</div>
                   <div className="flex gap-1">
                     {m.status === 'proposee' && can('missions.validate') && <Button size="sm" onClick={() => setValidate(m)}>Valider / rejeter</Button>}
                     {m.status === 'validee' && can('missions.record_result') && <Button size="sm" onClick={() => act(() => api(`/missions/${m.id}/start`, { body: {} }))}>Déclarer démarrée</Button>}
@@ -234,6 +237,12 @@ function AlertDetail({ id, onBack }: { id: string; onBack: () => void }) {
                   </div>
                 </div>
                 <div className="text-xs text-gray-500">Proposée {fmtDate(m.proposed_at)} par {m.proposed_by_name ?? 'système'}{m.validated_at && ` · ${m.status === 'rejetee' ? 'rejetée' : 'validée'} ${fmtDate(m.validated_at)} par ${m.validated_by_name}`}{m.result_comment && ` · « ${m.result_comment} »`}</div>
+                {m.resource_type === 'drone' && ['validee', 'en_cours', 'terminee'].includes(m.status) && (
+                  <details className="mt-2" open={m.status === 'en_cours' || m.constat_statut === 'a_valider'}>
+                    <summary className="cursor-pointer text-xs font-semibold text-forest-700">Images du drone{m.constat_statut === 'a_valider' ? ' et décision à prendre' : ''}</summary>
+                    <div className="mt-2"><MissionImages mission={m} onDecided={() => a.reload()} /></div>
+                  </details>
+                )}
               </div>
             ))}
           </div>

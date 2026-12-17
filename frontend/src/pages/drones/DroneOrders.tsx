@@ -14,6 +14,7 @@ import { useAuth } from '../../services/auth';
 import { useRealtime } from '../../services/realtime';
 import { Button, Card, cx, DemoTag, Empty, ErrorMsg, Field, fmtDate, inputCls, Modal, useData } from '../../components/ui';
 import ZoneMap from './ZoneMap';
+import MissionImages from './MissionImages';
 
 export const KIND_LABEL: Record<string, string> = {
   reconnaissance: 'Reconnaissance de zone',
@@ -47,6 +48,7 @@ export default function DroneOrders() {
   const [affect, setAffect] = useState<any | null>(null);
   const [result, setResult] = useState<any | null>(null);
   const [show, setShow] = useState<any | null>(null);
+  const [images, setImages] = useState<any | null>(null);
   const [err, setErr] = useState<unknown>(null);
   const act = async (path: string, body?: any) => { setErr(null); try { await api(path, { method: 'POST', body: body ?? {} }); list.reload(); } catch (e) { setErr(e); } };
   const manager = can('drones.manage') && can('missions.validate');
@@ -87,6 +89,7 @@ export default function DroneOrders() {
                 {m.instructions && <div className="mt-1 text-xs text-gray-700">Consignes : {m.instructions}</div>}
                 {m.drone_code && <div className="mt-1 text-xs">Drone <b className="font-mono">{m.drone_code}</b> · télépilote <b>{m.telepilote_nom}</b>{m.telepilote_contact ? ` (${m.telepilote_contact})` : ''} · affecté par {m.affecte_par ?? '—'}</div>}
                 {m.status === 'rejetee' && <div className="mt-1 text-xs text-red-800">Motif du refus : {m.validation_comment}</div>}
+                {m.constat_statut === 'a_valider' && <div className="mt-1 text-xs font-semibold text-amber-800">Constat du télépilote en attente de la décision de la wilaya</div>}
                 {m.result && <div className="mt-1 text-xs"><b>{RESULT_LABEL[m.result] ?? m.result}</b>{m.result_comment ? ` – ${m.result_comment}` : ''}
                   {m.alerte_signalee_id && <a className="ms-2 text-forest-700 underline" href={`/alertes/${m.alerte_signalee_id}`}>Alerte créée →</a>}</div>}
                 {m.executor_status && <div className="text-xs text-gray-500">Poste de pilotage : {m.executor_status}</div>}
@@ -95,6 +98,8 @@ export default function DroneOrders() {
                 <span className={cx('rounded px-2 py-0.5 text-xs font-semibold', STATUS_CLS[m.status])}>{STATUS_LABEL[m.status] ?? m.status}</span>
                 <div className="flex flex-wrap justify-end gap-1">
                   <Button size="sm" variant="ghost" onClick={() => setShow(m)}>Voir la zone</Button>
+                  {m.drone_code && ['validee', 'en_cours', 'terminee'].includes(m.status) &&
+                    <Button size="sm" variant={m.constat_statut === 'a_valider' ? 'danger' : 'secondary'} onClick={() => setImages(m)}>{m.constat_statut === 'a_valider' ? 'Constat à valider' : 'Images'}</Button>}
                   {m.status === 'demandee' && manager && <>
                     <Button size="sm" onClick={() => setAffect(m)}>Affecter…</Button>
                     <Button size="sm" variant="secondary" onClick={() => { const motif = window.prompt('Motif du refus (obligatoire) :'); if (motif) act(`/missions/${m.id}/refuser`, { motif }); }}>Refuser…</Button>
@@ -113,6 +118,9 @@ export default function DroneOrders() {
       <NewOrder open={creating} onClose={() => setCreating(false)} onDone={() => { setCreating(false); list.reload(); }} />
       {affect && <Affect m={affect} onClose={() => setAffect(null)} onDone={() => { setAffect(null); list.reload(); }} />}
       {result && <Result m={result} onClose={() => setResult(null)} onDone={() => { setResult(null); list.reload(); }} />}
+      <Modal open={!!images} title={`Images : ${images?.titre ?? ''}`} onClose={() => setImages(null)} wide>
+        {images && <MissionImages mission={images} onDecided={() => { setImages(null); list.reload(); }} />}
+      </Modal>
       <Modal open={!!show} title={show?.titre ?? ''} onClose={() => setShow(null)} wide>
         {show && <ZoneMap zone={show.zone} point={show.constat_geom ? { lon: show.constat_geom.coordinates[0], lat: show.constat_geom.coordinates[1] } : null} height={420} />}
       </Modal>

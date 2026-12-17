@@ -1,0 +1,3 @@
+# Scripts Windows : fins de ligne CRLF obligatoires (sinon « call :etiquette » et « goto » peuvent échouer)
+*.bat text eol=crlf
+*.cmd text eol=crlf

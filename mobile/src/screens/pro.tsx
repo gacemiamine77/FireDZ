@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, View } from 'react-native';
+import { Alert, Image, Modal, Pressable, ScrollView, View } from 'react-native';
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
-import { api, enqueue, getUser } from '../core';
+import { api, authHeaders, enqueue, getApiUrl, getUser } from '../core';
+import { hasPermission } from '@fdz/shared';
 import { Btn, Card, Input, P, Screen, Toggle, useApp, useT } from '../ui';
 
 const LEVEL_COLOR: Record<string, string> = { basse: '#6b7280', moyenne: '#d97706', haute: '#ea580c', critique: '#dc2626' };
@@ -133,7 +134,8 @@ export function MissionsScreen() {
   const [msg, setMsg] = useState('');
   const [track, setTrack] = useState<{ mission: string; pts: [number, number][] } | null>(null);
   const watch = useRef<Location.LocationSubscription | null>(null);
-  const load = () => api<any[]>('/mobile/missions').then((l) => { setList(l); setErr(''); }).catch((e) => setErr(e.message));
+  // missions à piloter : les missions terminées (visibles des responsables pour décision) n'ont plus d'action ici
+  const load = () => api<any[]>('/mobile/missions').then((l) => { setList(l.filter((m) => m.status !== 'terminee')); setErr(''); }).catch((e) => setErr(e.message));
   useEffect(() => { load(); const i = setInterval(load, 60_000); return () => { clearInterval(i); watch.current?.remove(); }; }, []);
 
   const KIND: Record<string, string> = { reconnaissance: t('kindReconnaissance'), verification: t('kindVerification'), suivi_incendie: t('kindSuivi') };
@@ -202,6 +204,7 @@ export function MissionsScreen() {
               ? <Btn title={`■ Terminer le relevé (${track?.pts.length ?? 0} points)`} variant="danger" onPress={() => stopTrack(m)} />
               : <Btn title="Relever le contour du feu (GPS)" variant="secondary" disabled={!!track} onPress={() => startTrack(m)} />) : null}
             <Input label={t('report2')} value={note[m.id] ?? ''} onChangeText={(v) => setNote({ ...note, [m.id]: v })} multiline />
+            {m.kind === 'verification' && m.resource_type === 'drone' && !hasPermission(getUser()?.role, 'alerts.update_status') ? <P small muted>{t('pilotProposal')}</P> : null}
             <View style={{ flexDirection: 'row', gap: 6 }}>
               {m.kind === 'reconnaissance' ? <>
                 <View style={{ flex: 1 }}><Btn title={t('nothing')} variant="secondary" onPress={() => sendResult(m, 'rien_a_signaler')} /></View>
@@ -216,6 +219,77 @@ export function MissionsScreen() {
         </Card>
       ))}
       <P small muted>{t('noFlightCmd')}</P>
+    </Screen>
+  );
+}
+
+/**
+ * Missions drone de la wilaya, pour les responsables (v0.24) : photos reçues et, quand le télépilote a rendu un
+ * constat de vérification, la décision (confirmer, infirmer, nouvelle vérification). Décision en ligne uniquement.
+ */
+export function DroneMissionsScreen() {
+  const { t } = useT();
+  const [list, setList] = useState<any[]>([]);
+  const [photos, setPhotos] = useState<Record<string, any[]>>({});
+  const [note, setNote] = useState<Record<string, string>>({});
+  const [big, setBig] = useState<string | null>(null);
+  const [err, setErr] = useState('');
+  const [msg, setMsg] = useState('');
+  const can = hasPermission(getUser()?.role, 'alerts.update_status');
+  const load = async () => {
+    try {
+      const l = (await api<any[]>('/mobile/missions')).filter((m) => m.resource_type === 'drone' || m.is_ordre);
+      setList(l); setErr('');
+      const ph: Record<string, any[]> = {};
+      await Promise.all(l.filter((m) => m.status !== 'demandee').map(async (m) => { try { ph[m.id] = (await api<any>(`/missions/${m.id}/images`)).photos; } catch { ph[m.id] = []; } }));
+      setPhotos(ph);
+    } catch (e: any) { setErr(e.message); }
+  };
+  useEffect(() => { load(); const i = setInterval(load, 30_000); return () => clearInterval(i); }, []);
+  const decide = async (m: any, decision: string) => {
+    try { await api(`/missions/${m.id}/constat`, { body: { decision, commentaire: note[m.id] || undefined } }); setMsg(t('decided')); load(); }
+    catch (e: any) { setErr(e.status ? e.message : t('needOnline')); }
+  };
+  const CONSTAT: Record<string, string> = { feu_confirme: t('fireConfirmed'), pas_de_feu: t('noFire'), indetermine: t('undetermined') };
+  return (
+    <Screen title={t('drones')}>
+      <Btn title={t('refresh')} variant="secondary" onPress={load} />
+      {err ? <P color="#b91c1c">{err}</P> : null}
+      {msg ? <P color="#15803d">{msg}</P> : null}
+      {list.length === 0 && <P muted>{t('none')}</P>}
+      {list.map((m) => (
+        <Card key={m.id} accent={m.constat_statut === 'a_valider' ? '#dc2626' : m.status === 'en_cours' ? '#7c3aed' : '#0e7490'}>
+          <P bold>{m.titre ?? `${m.alert_code ?? m.fire_code ?? ''} – ${m.drone_code ?? ''}`}</P>
+          <P small>{m.drone_code ? `${t('drone')} ${m.drone_code} · ${t('pilot')} ${m.telepilote_nom ?? '—'} · ` : ''}{m.status}{m.is_demo ? ' · démo' : ''}</P>
+          {m.constat_statut === 'a_valider' && <>
+            <P bold color="#b91c1c">{t('pendingDecision')} : {CONSTAT[m.result] ?? m.result}</P>
+            {m.result_comment ? <P small>« {m.result_comment} »</P> : null}
+          </>}
+          <P small muted>{t('photos')} ({photos[m.id]?.length ?? 0})</P>
+          {(photos[m.id]?.length ?? 0) === 0 && m.status !== 'demandee' ? <P small muted>{t('noPhotos')}</P> : null}
+          <ScrollView horizontal style={{ marginVertical: 4 }}>
+            {(photos[m.id] ?? []).slice(0, 12).map((p) => (
+              <Pressable key={`${p.src}${p.id}`} onPress={() => setBig(`${getApiUrl()}${p.url}`)}>
+                <Image source={{ uri: `${getApiUrl()}${p.url}`, headers: authHeaders() }} style={{ width: 120, height: 90, marginEnd: 6, borderRadius: 6, backgroundColor: '#e5e7eb' }} />
+              </Pressable>
+            ))}
+          </ScrollView>
+          {m.status === 'en_cours' ? <P small muted>{t('liveHint')}</P> : null}
+          {m.constat_statut === 'a_valider' && can && <>
+            <Input label={t('decisionComment')} value={note[m.id] ?? ''} onChangeText={(v) => setNote({ ...note, [m.id]: v })} />
+            <Btn title={t('confirmFire')} variant="danger" onPress={() => decide(m, 'confirmer')} />
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              <View style={{ flex: 1 }}><Btn title={t('reject')} variant="secondary" disabled={(note[m.id] ?? '').trim().length < 5} onPress={() => decide(m, 'infirmer')} /></View>
+              <View style={{ flex: 1 }}><Btn title={t('recheck')} variant="secondary" disabled={(note[m.id] ?? '').trim().length < 5} onPress={() => decide(m, 'reverifier')} /></View>
+            </View>
+          </>}
+        </Card>
+      ))}
+      <Modal visible={!!big} transparent onRequestClose={() => setBig(null)}>
+        <Pressable style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.9)', justifyContent: 'center' }} onPress={() => setBig(null)}>
+          {big ? <Image source={{ uri: big, headers: authHeaders() }} style={{ width: '100%', height: '80%' }} resizeMode="contain" /> : null}
+        </Pressable>
+      </Modal>
     </Screen>
   );
 }
